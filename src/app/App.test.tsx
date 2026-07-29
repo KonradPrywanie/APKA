@@ -455,6 +455,39 @@ describe('nawigacja', () => {
     }
   })
 
+  it('Postępy NIE są zakładką w pasku — sześć zakładek ściskało etykiety', async () => {
+    await seedProfile()
+    renderAt('/')
+    await screen.findByText('Cześć, Konrad')
+
+    expect(screen.queryByRole('link', { name: /Postępy/ })).toBeNull()
+    // Pasek ma dokładnie pięć zakładek.
+    const tabs = ['Dziś', 'Plan', 'Dieta', 'Zakupy', 'Profil']
+    expect(screen.getAllByRole('link').filter((link) =>
+      tabs.some((tab) => link.textContent?.includes(tab)),
+    )).toHaveLength(5)
+  })
+
+  it('Postępy są dostępne przyciskiem z ekranu Profil', async () => {
+    await seedProfile()
+    renderAt('/profil')
+    await screen.findByText('Konrad')
+
+    expect(screen.getByText('Zobacz wykresy i statystyki')).toBeDefined()
+    fireEvent.click(screen.getByText('Zobacz wykresy i statystyki'))
+
+    expect(await screen.findByText('Realizacja planu')).toBeDefined()
+  })
+
+  it('z ekranu Postępy da się wrócić do Profilu', async () => {
+    await seedProfile()
+    renderAt('/postepy')
+    await screen.findByText('Realizacja planu')
+
+    fireEvent.click(screen.getByRole('link', { name: 'Wróć do profilu' }))
+    expect(await screen.findByText('Wyliczenia')).toBeDefined()
+  })
+
   it('nieznana ścieżka wraca na ekran Dziś', async () => {
     await seedProfile()
     renderAt('/cokolwiek')

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   Bar,
@@ -96,9 +97,20 @@ export function StatsScreen({ profile }: { profile: Profile }) {
 
   return (
     <Screen>
+      {/* Ten ekran nie ma zakładki w dolnym pasku — bez tego linku nie byłoby
+          oczywistej drogi powrotnej tam, skąd się przyszło. */}
+      <Link
+        to="/profil"
+        // Sam znak „‹" czytnik ekranu przeczytałby jako „mniejsze niż".
+        aria-label="Wróć do profilu"
+        className="-mb-2 inline-block min-h-11 text-sm text-[var(--color-accent)] print:hidden"
+      >
+        ‹ Profil
+      </Link>
+
       <ScreenHeader
         title="Postępy"
-        subtitle="Wszystko liczone z tego, co zalogowałeś — nie z planu."
+        subtitle="Wszystko liczone z tego, co zalogowałaś — nie z planu."
       />
 
       <div className="flex gap-1.5 print:hidden">

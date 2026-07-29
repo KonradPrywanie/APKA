@@ -1,12 +1,19 @@
 import type { ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
 
+/**
+ * Zakładki dolnego paska.
+ *
+ * Postępy tu NIE MA — są pod przyciskiem na ekranie Profil. Sześć zakładek
+ * na szerokości 375 px dawało po 62 px na etykietę, co ściskało napisy.
+ * Postępy są ekranem, do którego zagląda się raz na jakiś czas, a nie
+ * codziennie jak „Dziś" czy „Dieta" — więc to one ustępują miejsca.
+ */
 const TABS: { to: string; label: string; icon: string }[] = [
   { to: '/', label: 'Dziś', icon: '◉' },
   { to: '/plan', label: 'Plan', icon: '▤' },
   { to: '/dieta', label: 'Dieta', icon: '◍' },
   { to: '/zakupy', label: 'Zakupy', icon: '☰' },
-  { to: '/postepy', label: 'Postępy', icon: '◪' },
   { to: '/profil', label: 'Profil', icon: '☺' },
 ]
 

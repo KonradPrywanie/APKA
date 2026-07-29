@@ -334,8 +334,10 @@ Wszystkie trzy dziury funkcjonalne z poprzedniej listy zostały naprawione:
   ekranie, zachowania gestów, działania service workera ani tego, czy pobieranie
   plików faktycznie startuje (`downloadText` dotyka DOM i nie jest testowany).
   Test na realnym telefonie jest nadal potrzebny.
-- **Pasek nawigacji ma 6 zakładek** — na 375 px może być ciasny. Do sprawdzenia
-  na urządzeniu; ewentualnie skrócić etykiety albo przenieść Profil do nagłówka.
+- ~~Pasek nawigacji ma 6 zakładek~~ — rozwiązane: **Postępy przeniesione pod
+  przycisk na ekranie Profil**, pasek ma 5 zakładek. Postępy to ekran, do którego
+  zagląda się raz na jakiś czas, nie codziennie jak „Dziś" czy „Dieta".
+  Ekran ma własny link powrotny, bo nie jest już osiągalny z paska.
 - **Dwie pułapki w testach UI** (obie już raz doprowadziły do fałszywie
   przechodzącego testu, więc warto o nich pamiętać):
   1. Asercja o *braku* tekstu spełnia się natychmiast na ekranie wczytywania —

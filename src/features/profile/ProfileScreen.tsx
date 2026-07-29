@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import type { Profile } from '@/domain/types'
 import { BMI_CATEGORY_LABELS_PL } from '@/domain/calc/bmi'
 import { ageFromBirthYear } from '@/domain/calc/bmr'
@@ -99,6 +100,16 @@ export function ProfileScreen({ profile }: { profile: Profile }) {
           ))}
         </Callout>
       )}
+
+      {/* Postępy nie mają zakładki w dolnym pasku — wchodzi się tu. */}
+      <Card>
+        <SectionTitle hint="Wykresy masy z trendem, objętości treningowej, kalorii i dystansów. Wszystko liczone z tego, co zalogowałaś.">
+          Postępy
+        </SectionTitle>
+        <Link to="/postepy" className="block">
+          <Button className="w-full">Zobacz wykresy i statystyki</Button>
+        </Link>
+      </Card>
 
       <Card>
         <SectionTitle>Trening</SectionTitle>
