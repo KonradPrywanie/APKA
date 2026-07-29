@@ -64,7 +64,7 @@ export function App() {
           path="/postepy"
           element={
             <Suspense fallback={<Spinner />}>
-              <StatsScreen profile={profile} />
+              <StatsScreen />
             </Suspense>
           }
         />

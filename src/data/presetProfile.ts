@@ -63,6 +63,15 @@ export const PRESET_PROFILE: PresetProfileInput = {
   // Gotowanie na zapas, bez limitu czasu — obiady na dwa dni.
   cooking: { prepStyle: 'batch', weekdayMinutes: 90 },
 
-  mealSplit: { breakfast: 0.25, lunch: 0.35, snack: 0.15, dinner: 0.25 },
+  /**
+   * Trzy posiłki: obiad, posiłek po pracy, kolacja.
+   *
+   * Śniadania nie ma, bo nie jest jedzone — planowanie go produkowało jedną
+   * czwartą jadłospisu do wyrzucenia i zawyżało listę zakupów. Obiad dostaje
+   * największy udział, kolacja drugi, posiłek po pracy jest najlżejszy.
+   * Słodka przekąska ma odłożony stały budżet POZA tym rozkładem
+   * (patrz `SWEET_SNACK`), dlatego udziały sumują się do 1,0.
+   */
+  mealSplit: { lunch: 0.4, afternoon: 0.25, dinner: 0.35 },
   kcalOverride: null,
 }

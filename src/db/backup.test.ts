@@ -43,7 +43,7 @@ async function seedProfile(): Promise<Profile> {
     diet: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
     cooking: { weekdayMinutes: 45, prepStyle: 'daily' },
     injuries: [],
-    mealSplit: { breakfast: 0.25, lunch: 0.35, snack: 0.15, dinner: 0.25 },
+    mealSplit: { lunch: 0.4, afternoon: 0.25, dinner: 0.35 },
     kcalOverride: null,
   })
 }
@@ -116,7 +116,7 @@ describe('exportBackup', () => {
     expect(backup.tables['profiles']).toHaveLength(1)
     expect(backup.tables['trainingPlans']).toHaveLength(1)
     expect(backup.tables['plannedSessions']).toHaveLength(4 * 7)
-    expect(backup.tables['plannedMeals']).toHaveLength(28)
+    expect(backup.tables['plannedMeals']).toHaveLength(21) // 7 dni × 3 posiłki
     expect(backup.tables['weightEntries']).toHaveLength(2)
     expect(backup.tables['sessionLogs']).toHaveLength(2)
     expect(backup.tables['setLogs']).toHaveLength(2)
@@ -241,7 +241,7 @@ describe('importBackup — tryb zastąpienia', () => {
     const profile = await profileRepo.get()
     expect(profile?.name).toBe('Test')
     expect(await planRepo.active()).toBeDefined()
-    expect(await dietRepo.mealsOnDate(START)).toHaveLength(4)
+    expect(await dietRepo.mealsOnDate(START)).toHaveLength(3)
     expect(await weightRepo.all()).toHaveLength(2)
     expect((await mealLogRepo.consumedOn(START)).kcal).toBe(900)
   })

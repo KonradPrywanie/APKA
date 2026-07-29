@@ -10,16 +10,87 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **478/478 testów** w 11 plikach |
+| `npm test` | ✅ **499/499 testów** w 12 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
-| `npm run build` | ✅ 502 kB JS (157 kB gzip) + osobny fragment 406 kB na wykresy |
+| `npm run build` | ✅ 505 kB JS (158 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
 | Podgląd planu (`scripts/planReport.ts`) | ✅ periodyzacja, cardio i izolacja poprawne |
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
 | **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 282 · `db/` 122 · renderowanie UI 74.
+Rozkład testów: `domain/` 280 · `db/` 132 · `lib/` 14 · renderowanie UI 73.
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Zmiany 2026-07-29 (sesja siódma)
+
+Dwanaście zmian zgłoszonych przez użytkowniczkę. Wszystkie sprawdzone
+w przeglądarce, cały obieg od ekranu startowego do zakupów.
+
+- [x] **TRZY POSIŁKI zamiast czterech, w rytmie dnia:** obiad → posiłek po pracy
+      → słodka przekąska → kolacja (`MealSlot`, `MealSplit`, `MEAL_SLOTS`).
+      Śniadania NIE MA — nie było jedzone, a planowanie go produkowało jedną
+      czwartą jadłospisu do wyrzucenia i zawyżało listę zakupów.
+      Rozkład: 40 / 25 / 35% budżetu posiłków.
+- [x] **Słodka przekąska jako stała pozycja budżetu** (`domain/diet/sweetSnack.ts`).
+      Solver dostaje cel POMNIEJSZONY o 100 kcal i układa z niego trzy posiłki;
+      przekąskę wpisuje się ręcznie z formularza wypełnionego już rezerwą.
+      Powód: jadłospis rozpisany co do grama nie zostawiał miejsca na kostkę
+      czekolady, a kostka czekolady i tak się zdarzała — dzień wychodził
+      „przekroczony", choć plan był wykonany. Teraz przekąska jest częścią planu.
+      Rezerwa **nie zabiera białka** (0 g) — to najtrudniejszy do trafienia
+      składnik, więc odbieranie go zaplanowanym posiłkom byłoby najgorszym
+      możliwym miejscem na oszczędność. Odejmowanie żyje w JEDNYM miejscu
+      (`dietRepo.solverInput`), więc żaden ekran nie może o nim zapomnieć.
+- [x] **Preferencje żywieniowe w KATALOGU, nie w profilu** (`BANNED_INGREDIENT_TERMS`
+      w `lib/catalog.ts`). Rozróżnienie jest tu istotne: wykluczenia w profilu
+      dotyczą tylko nowo zakładanych profili, a te reguły miały obowiązywać od
+      zaraz — dla profilu już zapisanego w przeglądarce.
+      - **bez kalafiora** (filtr po nazwie i tagach, łapie też „zupa kalafiorowa"),
+      - **z kasz tylko gryczana** — pęczak, jaglana, jęczmienna, kuskus, bulgur
+        odpadają. **Ryż i makaron są dozwolone**: zakaz dotyczy kasz.
+        Przy okazji poprawka danych — ryż miał tag `kasze`, którym nie jest.
+      - **ziemniaki chętnie i w dużych porcjach** — trzy pozycje ziemniaczane
+        i porcje 400 g zamiast typowych 200–250 g.
+- [x] **Waga i obwody pytane RAZ W TYGODNIU, w sobotę** (`WeeklyCheckInCard`).
+      Jedna karta na obie rzeczy, bo to jedna czynność: staje się na wagę i bierze
+      centymetr. Codzienne pytanie o wagę było zaproszeniem do mierzenia szumu —
+      dobowe wahania nawodnienia to ±1,5 kg, więc siedem wpisów w tygodniu nie
+      mówi więcej niż jeden, a każdy kusi do wniosków. Poza sobotą ekran „Dziś"
+      o nic nie pyta; wpis z opóźnieniem robi się z ekranu Profil, bo inaczej
+      jedno przeoczenie kosztowałoby tygodniową dziurę w historii.
+- [x] **Karta „Zapotrzebowanie" usunięta z ekranu „Dziś".** BMI, BMR i TDEE nie
+      zmieniają się z dnia na dzień — ich miejsce jest w Profilu, gdzie i tak były.
+- [x] **Lista zakupów pokazuje ilość POTRZEBNĄ**, nie zaokrągloną do opakowań
+      handlowych (`ShoppingItem.packs` i `packsNeeded` usunięte). „1,8 kg ryżu →
+      2 × 1 kg" mieszało dwie różne informacje: ile potrzeba do jadłospisu i ile
+      trzeba kupić przy danej gramaturze opakowania. Druga zależy od sklepu
+      i zapasów w domu — tego aplikacja nie wie, a podpowiadała kupowanie rzeczy,
+      których kupować nie trzeba.
+- [x] **Statystyki: trzy sekcje** — realizacja planu, masa, obwody. Wykresy
+      kalorii, dystansów i objętości treningowej usunięte. Agregacje
+      (`weeklyVolume`, `weeklyDistance`, `dailyKcal`) zostają w domenie razem
+      z testami: dane są dalej w bazie i w eksporcie CSV, więc przywrócenie
+      wykresu to dodanie karty, nie odtwarzanie warstwy liczącej.
+      Fragment wykresów zeszczuplał z 406 do 374 kB.
+- [x] **„Wygeneruj plan na kolejne 2 tygodnie"** zamiast „od nowa". Dawna nazwa
+      sugerowała start od zera, czyli dokładnie to, czego generator NIE robi.
+      Przeniesienie dorobku było gotowe od poprzedniej sesji (`achievedLoads`,
+      `achievedCardio`) — brakowało nazwy, która to mówi.
+- [x] **Usuwanie planu na wybrany tydzień** (`planRepo.deleteWeek` + karta „Nie
+      trenuję w tym tygodniu"). Tydzień wyjazdu albo choroby nie jest tygodniem
+      treningu, a sesje, których nikt nie zrobi, psują statystykę realizacji —
+      wyglądałyby na pominięte, choć nigdy nie miały się odbyć. Dwa kroki
+      potwierdzenia; **sesje z logiem zostają** (`keptLogged`), bo trening, który
+      się odbył, nie przestaje być faktem.
+- [x] **Stałe dni i stałe ćwiczenia między planami.** Dni wynikały z profilu
+      i były stabilne, ale ziarno losowania zawierało datę startu, więc każdy
+      nowy dwutygodniowy plan tasował cały zestaw ćwiczeń — a wtedy nie ma jak
+      ocenić, czy przysiad idzie w górę. Ziarno zależy teraz od profilu.
+- [x] **Znaleziona przy okazji dziura w UI:** karta usuwania tygodnia znikała
+      razem z sesjami, więc po kliknięciu „Usuń" nie było żadnego potwierdzenia,
+      że cokolwiek się stało. Karta zostaje w drzewie i pokazuje wynik.
 
 ---
 
@@ -427,6 +498,15 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-29 | Adaptacyjny TDEE tylko informacyjnie | cenna informacja, ale nie wolno jej przestawiać celu za plecami użytkowniczki |
 | 2026-07-29 | Obwody w osobnej tabeli, nie w `weightEntries` | waga codziennie, obwody raz w tygodniu; wspólna tabela to puste kolumny i zepsuty wykres masy |
 | 2026-07-29 | Jedna miara obwodu na wykresie, wybierana zakładką | paleta ma 3 sloty przy 5 miarach, a talia i ramię nie mieszczą się na jednej osi |
+| 2026-07-29 | Trzy posiłki, bez śniadania | śniadanie nie było jedzone — planowanie go dawało ¼ jadłospisu do wyrzucenia i zawyżoną listę zakupów |
+| 2026-07-29 | Słodka przekąska jako rezerwa 100 kcal, nie propozycja z katalogu | solver nie ma jak zaproponować „czegoś słodkiego" z bazy obiadowej; wyszedłby jogurt w miejscu batonika |
+| 2026-07-29 | Rezerwa przekąski nie zabiera białka | białko jest najtrudniejsze do trafienia i najważniejsze dla kompozycji ciała |
+| 2026-07-29 | Preferencje żywieniowe w katalogu, nie w profilu | wykluczenia w profilu dotyczą tylko NOWYCH profili; te reguły miały działać od zaraz |
+| 2026-07-29 | Lista zakupów bez zaokrąglania do opakowań | ile trzeba kupić zależy od sklepu i zapasów w domu — tego aplikacja nie wie |
+| 2026-07-29 | Waga i obwody pytane tylko w sobotę | siedem ważeń w tygodniu nie mówi więcej niż jedno, a każde kusi do wniosków z szumu ±1,5 kg |
+| 2026-07-29 | Ziarno losowania ćwiczeń z profilu, nie z daty startu | rotacja ćwiczeń co dwa tygodnie uniemożliwia ocenę postępu |
+| 2026-07-29 | Usuwanie tygodnia nie rusza sesji z logiem | trening, który się odbył, nie przestaje być faktem, gdy reszta tygodnia wypada |
+| 2026-07-29 | Agregacje usuniętych wykresów zostają w domenie | dane są w bazie i CSV; przywrócenie wykresu to dodanie karty, nie warstwy liczącej |
 
 ## Znane długi techniczne
 

@@ -65,6 +65,13 @@ src/
 8. **Plan powstaje na dwa tygodnie i tylko z danych, które istnieją.** Bez punktu
    wyjścia w cardio (dystans i tempo biegu, długości basenu) plan się NIE tworzy —
    liczby z presetu wyglądają wiarygodnie i dotyczą kogoś innego.
+9. **Dzień to trzy posiłki plus przekąska:** obiad, posiłek po pracy, słodka
+   przekąska, kolacja. Solver układa TRZY (`MEAL_SLOTS`), a przekąska ma odłożoną
+   rezerwę 100 kcal (`domain/diet/sweetSnack.ts`) i jest wpisywana ręcznie.
+   Rezerwę odejmuje `dietRepo`, w jednym miejscu — ekrany podają pełny cel dzienny.
+10. **Preferencje żywieniowe (kalafior, kasze, ziemniaki) żyją w `lib/catalog.ts`,
+    nie w profilu.** Wykluczenia w profilu dotyczą tylko nowo zakładanych profili;
+    reguły katalogu obowiązują natychmiast, także dla profilu już zapisanego.
 
 ## Świadome ograniczenia PWA
 

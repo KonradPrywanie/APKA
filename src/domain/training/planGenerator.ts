@@ -97,7 +97,17 @@ export function generatePlan(input: GeneratePlanInput): PlanDraft {
   const weekStart = startOfWeek(startDate)
   const weeks = resolveWeeks(input, weekStart, warnings)
 
-  const rng = rngFromSeed(input.seed ?? `${profile.id}|${startDate}`)
+  /**
+   * Ziarno zależy od PROFILU, nie od daty startu planu.
+   *
+   * Dni tygodnia i tak wynikają z profilu, więc siłownia, basen i bieganie
+   * wypadają zawsze w tych samych dniach. Ćwiczenia były jednak losowane
+   * z ziarna zawierającego datę, więc każdy nowy dwutygodniowy plan tasował
+   * cały zestaw — a wtedy nie ma jak porównać, czy przysiad idzie w górę.
+   * Rotację ćwiczeń robi się świadomie, przez zmianę profilu, nie przy okazji
+   * odnowienia planu.
+   */
+  const rng = rngFromSeed(input.seed ?? profile.id)
   const pool = availableExercises(input.exercises, profile)
 
   if (pool.length === 0) {

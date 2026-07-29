@@ -76,11 +76,12 @@ export function formatAmount(grams: number, product: Product): string {
   return quantity >= 1000 ? `${formatNumber(quantity / 1000)} kg` : `${quantity} g`
 }
 
-/** Liczba opakowań handlowych do kupienia. Null, gdy produkt sprzedawany luzem. */
-export function packsNeeded(grams: number, product: Product): number | null {
-  if (!product.packSizeG || product.packSizeG <= 0) return null
-  return Math.ceil(grams / product.packSizeG - 1e-9)
-}
+/*
+ * Nie ma tu funkcji liczącej opakowania handlowe i to jest decyzja, nie
+ * przeoczenie: lista zakupów pokazuje ilość POTRZEBNĄ. Zaokrąglanie w górę do
+ * gramatury opakowania mieszało dwie różne informacje i kazało kupować rzeczy,
+ * których kupować nie trzeba — patrz `ShoppingItem` w `domain/types.ts`.
+ */
 
 /** Liczba z przecinkiem dziesiętnym, bez zbędnych zer. */
 export function formatNumber(value: number): string {

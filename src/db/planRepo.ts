@@ -221,6 +221,48 @@ export const planRepo = {
     const rows = await planRepo.sessionsOnDate(date)
     return rows[0]?.weekIndex ?? null
   },
+
+  /**
+   * Usuwa zaplanowane sesje jednego tygodnia.
+   *
+   * Po co: tydzień wyjazdu, choroby albo remontu nie jest tygodniem treningu,
+   * a plan pokazujący sesje, których nikt nie zrobi, psuje statystykę
+   * realizacji — sesje wyglądałyby na pominięte, choć nigdy nie miały się odbyć.
+   *
+   * Usuwamy MIĘKKO, jak wszystkie dane użytkownika. To istotne właśnie tutaj:
+   * log treningowy wskazuje na `plannedSessionId`, więc twarde usunięcie
+   * zerwałoby powiązanie z historią. Zalogowane sesje zostają w liczniku
+   * `keptLogged` i NIE są usuwane — trening, który się odbył, nie przestaje
+   * być faktem tylko dlatego, że reszta tygodnia wypada.
+   */
+  async deleteWeek(planId: Uuid, weekIndex: number): Promise<DeleteWeekSummary> {
+    const sessions = await planRepo.sessionsForWeek(planId, weekIndex)
+    if (sessions.length === 0) return { removed: 0, keptLogged: 0 }
+
+    const loggedSessionIds = new Set(
+      alive(await db.sessionLogs.toArray())
+        .map((log) => log.plannedSessionId)
+        .filter((id): id is Uuid => id !== null),
+    )
+
+    const now = stamp()
+    const toRemove = sessions.filter((session) => !loggedSessionIds.has(session.id))
+
+    if (toRemove.length > 0) {
+      await db.plannedSessions.bulkPut(
+        toRemove.map((session) => ({ ...session, deletedAt: now, updatedAt: now })),
+      )
+    }
+
+    return { removed: toRemove.length, keptLogged: sessions.length - toRemove.length }
+  },
+}
+
+export interface DeleteWeekSummary {
+  /** Sesje usunięte miękko. */
+  removed: number
+  /** Sesje zachowane, bo są już zalogowane. */
+  keptLogged: number
 }
 
 export interface ResyncSummary {
@@ -269,7 +311,9 @@ export async function resyncPlan(
     weeks: plan.weeks,
     knownLoads: await planRepo.achievedLoads(),
     blockOffsetWeeks: plan.blockOffsetWeeks ?? 0,
-    seed: `${profile.id}|${plan.startDate}`,
+    // To samo ziarno, co przy generowaniu — korekta profilu nie ma tasować
+    // ćwiczeń, tylko dopasować parametry sesji.
+    seed: profile.id,
   })
 
   const stored = alive(await db.plannedSessions.where('planId').equals(plan.id).toArray())

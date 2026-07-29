@@ -129,9 +129,9 @@ export const BODY_METRIC_HINTS: Record<BodyMetric, string> = {
 }
 
 export const MEAL_SLOT_LABELS: Record<MealSlot, string> = {
-  breakfast: 'Śniadanie',
   lunch: 'Obiad',
-  snack: 'Podwieczorek',
+  afternoon: 'Posiłek po pracy',
+  snack: 'Słodka przekąska',
   dinner: 'Kolacja',
 }
 

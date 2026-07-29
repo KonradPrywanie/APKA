@@ -12,7 +12,15 @@ import { randomInt, rngFromSeed } from '../rng'
 import { eligibleRecipes } from './eligibility'
 import { scaleRecipe, sumMacros, type ScaledMeal } from './scaling'
 
-export const MEAL_SLOTS = ['breakfast', 'lunch', 'snack', 'dinner'] as const satisfies readonly MealSlot[]
+/**
+ * Sloty, które UKŁADA SOLVER — trzy, w kolejności dnia.
+ *
+ * Słodkiej przekąski (`snack`) tu nie ma świadomie: jej budżet jest odłożony
+ * z celu dziennego (`plannedMealTargets`), a treść wpisuje użytkowniczka.
+ * Solver nie ma jak zaproponować „czegoś słodkiego" z katalogu obiadowego,
+ * a udawanie, że ma, kończyłoby się jogurtem w miejscu batonika.
+ */
+export const MEAL_SLOTS = ['lunch', 'afternoon', 'dinner'] as const satisfies readonly MealSlot[]
 
 export interface DietTolerance {
   /** Dopuszczalne odchylenie kalorii, jako część celu (0,05 = ±5%). */
@@ -50,7 +58,7 @@ export interface DietDeviation {
 }
 
 export interface DietDay {
-  /** Zawsze cztery posiłki, w kolejności `MEAL_SLOTS`. */
+  /** Zawsze trzy posiłki, w kolejności `MEAL_SLOTS`. */
   meals: ScaledMeal[]
   totals: Macros
   deviation: DietDeviation
@@ -91,10 +99,30 @@ const W = {
 
 interface CostContext {
   targets: Macros
-  slotKcalTargets: Record<MealSlot, number>
+  /** Tylko sloty z `MEAL_SLOTS` — słodka przekąska nie ma celu do trafienia. */
+  slotKcalTargets: Partial<Record<MealSlot, number>>
   tolerance: DietTolerance
   maxPrepMinutes: number
   avoid: ReadonlySet<string>
+}
+
+/** Cele kaloryczne slotów. Jedno miejsce, żeby solver i zamienniki liczyły tak samo. */
+function slotKcalTargets(targets: Macros, split: MealSplit): Partial<Record<MealSlot, number>> {
+  return {
+    lunch: targets.kcal * split.lunch,
+    afternoon: targets.kcal * split.afternoon,
+    dinner: targets.kcal * split.dinner,
+  }
+}
+
+function costContextFrom(input: SolveDayInput): CostContext {
+  return {
+    targets: input.targets,
+    slotKcalTargets: slotKcalTargets(input.targets, input.mealSplit),
+    tolerance: input.tolerance ?? DEFAULT_TOLERANCE,
+    maxPrepMinutes: input.maxPrepMinutes ?? DEFAULT_MAX_PREP_MINUTES,
+    avoid: new Set(input.avoidRecipeIds ?? []),
+  }
 }
 
 /**
@@ -113,7 +141,6 @@ interface CostContext {
  * Zwraca `null`, gdy wykluczenia nie pozostawiają opcji dla któregoś slotu.
  */
 export function solveDay(input: SolveDayInput): DietDay | null {
-  const tolerance = input.tolerance ?? DEFAULT_TOLERANCE
   const { products } = input.catalog
 
   const pool = eligibleRecipes(input.catalog.recipes, products, input.restrictions)
@@ -122,19 +149,7 @@ export function solveDay(input: SolveDayInput): DietDay | null {
   const slotOptions = MEAL_SLOTS.map((slot) => buildSlotOptions(slot, pool, products))
   if (slotOptions.some((options) => options.length === 0)) return null
 
-  const ctx: CostContext = {
-    targets: input.targets,
-    slotKcalTargets: {
-      breakfast: input.targets.kcal * input.mealSplit.breakfast,
-      lunch: input.targets.kcal * input.mealSplit.lunch,
-      snack: input.targets.kcal * input.mealSplit.snack,
-      dinner: input.targets.kcal * input.mealSplit.dinner,
-    },
-    tolerance,
-    maxPrepMinutes: input.maxPrepMinutes ?? DEFAULT_MAX_PREP_MINUTES,
-    avoid: new Set(input.avoidRecipeIds ?? []),
-  }
-
+  const ctx = costContextFrom(input)
   const rng = rngFromSeed(input.seed)
   let bestPick: number[] | null = null
   let bestCost = Number.POSITIVE_INFINITY
@@ -169,22 +184,12 @@ export function findSubstitutes(
   const pool = eligibleRecipes(input.catalog.recipes, products, input.restrictions)
   const options = buildSlotOptions(slot, pool, products)
 
-  const slotIndex = MEAL_SLOTS.indexOf(slot)
+  // Słodkiej przekąski solver nie układa, więc nie ma dla niej zamienników.
+  const slotIndex = (MEAL_SLOTS as readonly MealSlot[]).indexOf(slot)
   if (slotIndex < 0) return []
 
   const current = day.meals[slotIndex]
-  const ctx: CostContext = {
-    targets: input.targets,
-    slotKcalTargets: {
-      breakfast: input.targets.kcal * input.mealSplit.breakfast,
-      lunch: input.targets.kcal * input.mealSplit.lunch,
-      snack: input.targets.kcal * input.mealSplit.snack,
-      dinner: input.targets.kcal * input.mealSplit.dinner,
-    },
-    tolerance: input.tolerance ?? DEFAULT_TOLERANCE,
-    maxPrepMinutes: input.maxPrepMinutes ?? DEFAULT_MAX_PREP_MINUTES,
-    avoid: new Set(input.avoidRecipeIds ?? []),
-  }
+  const ctx = costContextFrom(input)
 
   const bestPerRecipe = new Map<string, { meal: ScaledMeal; cost: number }>()
   for (const option of options) {
@@ -330,7 +335,7 @@ function dayCost(meals: readonly ScaledMeal[], ctx: CostContext): number {
 
   const used = new Set<string>()
   for (const meal of meals) {
-    const slotTarget = ctx.slotKcalTargets[meal.slot]
+    const slotTarget = ctx.slotKcalTargets[meal.slot] ?? 0
     if (slotTarget > 0) {
       cost += W.slotSplit * (Math.abs(meal.macros.kcal - slotTarget) / slotTarget)
     }

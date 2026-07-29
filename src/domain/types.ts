@@ -117,10 +117,19 @@ export interface SwimBaseline {
 
 export type PrepStyle = 'daily' | 'batch'
 
+/**
+ * Rozkład kalorii na posiłki UKŁADANE PRZEZ SOLVER — trzy, nie cztery.
+ *
+ * Słodkiej przekąski tu nie ma i to jest celowe: ona nie jest planowana,
+ * tylko wpisywana ręcznie, a jej budżet jest odłożony z góry
+ * (patrz `SWEET_SNACK` w `domain/diet/sweetSnack.ts`).
+ */
 export interface MealSplit {
-  breakfast: number
+  /** Obiad. */
   lunch: number
-  snack: number
+  /** Posiłek po pracy. */
+  afternoon: number
+  /** Kolacja. */
   dinner: number
 }
 
@@ -439,7 +448,22 @@ export interface Product {
   shoppingCategory: string
 }
 
-export type MealSlot = 'breakfast' | 'lunch' | 'snack' | 'dinner'
+/**
+ * Pory posiłków w kolejności dnia.
+ *
+ * Realny rytm to trzy posiłki plus przekąska: obiad, posiłek po pracy,
+ * słodka przekąska i kolacja. Śniadania NIE MA i to nie jest przeoczenie —
+ * planowanie posiłku, którego nikt nie je, produkowało jedną czwartą
+ * jadłospisu do wyrzucenia i zawyżało listę zakupów.
+ *
+ * `snack` (słodka przekąska) jest slotem SZCZEGÓLNYM: solver go nie układa,
+ * bo nie da się z góry powiedzieć, co konkretnie wpadnie. Zamiast udawać, że
+ * wiemy, odkładamy na niego stały budżet kaloryczny (`SWEET_SNACK`), a treść
+ * wpisuje użytkowniczka. To ta sama zasada, co przy logowaniu odstępstw:
+ * lepiej zaplanować miejsce na coś, co i tak się zdarzy, niż potem tłumaczyć
+ * przekroczony bilans.
+ */
+export type MealSlot = 'lunch' | 'afternoon' | 'snack' | 'dinner'
 
 export interface RecipeIngredient {
   productId: string
@@ -521,6 +545,16 @@ export interface MealLog extends Syncable {
 
 // ──────────────────────────────────────────────── Lista zakupów
 
+/**
+ * Pozycja listy zakupów.
+ *
+ * Pokazujemy ilość FAKTYCZNIE POTRZEBNĄ, nie zaokrągloną do opakowań
+ * handlowych. Zaokrąglanie w górę („1,8 kg ryżu → 2 × 1 kg") brzmiało wygodnie,
+ * a w praktyce mieszało dwie różne informacje: ile potrzeba do jadłospisu i ile
+ * trzeba kupić przy danej gramaturze opakowania. Druga zależy od sklepu, półki
+ * i promocji — tego aplikacja nie wie, a przy zapasach w domu podpowiadała
+ * kupowanie rzeczy, których kupować nie trzeba.
+ */
 export interface ShoppingItem {
   productId: string
   /** Sumaryczna potrzebna ilość w gramach (po konwersji jednostek). */
@@ -528,8 +562,6 @@ export interface ShoppingItem {
   /** Ilość do wyświetlenia w jednostce produktu. */
   displayQty: number
   displayUnit: Unit
-  /** Liczba opakowań do kupienia po zaokrągleniu w górę. */
-  packs?: number
   category: string
   checked: boolean
 }

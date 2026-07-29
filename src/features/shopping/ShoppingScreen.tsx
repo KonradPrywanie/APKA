@@ -56,7 +56,7 @@ export function ShoppingScreen() {
         </Callout>
       ) : !data.list ? (
         <Card>
-          <SectionTitle hint="Ilości są sumowane z całego tygodnia i zaokrąglane w górę do pełnych opakowań handlowych.">
+          <SectionTitle hint="Ilości są sumowane z całego tygodnia i pokazane tak, jak są potrzebne — bez zaokrąglania do opakowań handlowych.">
             Lista nie została jeszcze zbudowana
           </SectionTitle>
           <BuildButton weekStart={weekStart} label="Zbuduj listę zakupów" />
@@ -106,11 +106,8 @@ export function ShoppingScreen() {
 
 function ItemRow({ listId, item }: { listId: string; item: ShoppingItem }) {
   const product = PRODUCTS_BY_ID.get(item.productId)
+  // Ilość potrzebna do jadłospisu — bez przeliczania na opakowania handlowe.
   const amount = product ? formatAmount(item.totalG, product) : `${item.totalG} g`
-  const packs =
-    item.packs !== undefined && product?.packSizeG
-      ? `${item.packs} × ${formatAmount(product.packSizeG, product)}`
-      : undefined
 
   return (
     <Checkbox
@@ -122,7 +119,6 @@ function ItemRow({ listId, item }: { listId: string; item: ShoppingItem }) {
           <span className="shrink-0 text-sm text-[var(--color-text-dim)]">{amount}</span>
         </span>
       }
-      hint={packs ? `do kupienia: ${packs}` : undefined}
     />
   )
 }

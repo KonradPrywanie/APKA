@@ -2,46 +2,36 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
-  Bar,
-  BarChart,
   CartesianGrid,
-  Cell,
   Line,
   LineChart,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts'
-import type { BodyMetric, Profile } from '@/domain/types'
+import type { BodyMetric } from '@/domain/types'
 import { weightTrend } from '@/domain/calc'
 import {
   adherence,
   bodyMetricSeries,
-  dailyKcal,
   measuredMetrics,
-  weeklyDistance,
-  weeklyVolume,
   withinRange,
   type RangeDays,
 } from '@/domain/stats/aggregate'
-import { startOfWeek, todayIso } from '@/domain/dates'
+import { todayIso } from '@/domain/dates'
 import {
   BODY_METRICS,
   bodyMeasurementRepo,
-  mealLogRepo,
   sessionLogRepo,
   weightRepo,
 } from '@/db/repositories'
-import { planRepo } from '@/db/planRepo'
 import { BODY_METRIC_LABELS } from '@/lib/labels'
 import { pl, signed } from '@/lib/format'
 import { Card, SectionTitle, Spinner, Stat } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
-import { useTargets } from '../shared/useTargets'
-import { ChartCard, ChartTooltip, type TooltipRow } from './ChartCard'
-import { AXIS_PROPS, CHART, formatThousands, shortDate } from './chartTheme'
+import { ChartCard, ChartTooltip } from './ChartCard'
+import { AXIS_PROPS, CHART, shortDate } from './chartTheme'
 
 const RANGES: { value: RangeDays; label: string }[] = [
   { value: 7, label: '7 dni' },
@@ -52,7 +42,7 @@ const RANGES: { value: RangeDays; label: string }[] = [
 /** Wysokość obejmuje pasmo osi X — inaczej karta dostaje własny scroll. */
 const CHART_HEIGHT = 200
 
-export function StatsScreen({ profile }: { profile: Profile }) {
+export function StatsScreen() {
   const today = todayIso()
   // Jeden filtr nad wszystkim, co obejmuje — nie po jednym na wykres.
   const [range, setRange] = useState<RangeDays>(30)
@@ -66,44 +56,30 @@ export function StatsScreen({ profile }: { profile: Profile }) {
    * niewidoczna. Wszystkie miary naraz są w widoku tabelarycznym.
    */
   const [metric, setMetric] = useState<BodyMetric>('waistCm')
-  const targetsState = useTargets(profile)
 
+  /**
+   * Ekran pokazuje TRZY rzeczy: realizację planu, masę i obwody.
+   *
+   * Wykresy kalorii, dystansów i objętości treningowej zostały usunięte na
+   * życzenie — przy jednym użytkowniku i dwutygodniowym planie mówiły mniej,
+   * niż zajmowały miejsca. Agregacje (`weeklyVolume`, `weeklyDistance`,
+   * `dailyKcal`) zostają w `domain/stats/aggregate.ts` wraz z testami: dane
+   * nadal są w bazie i w eksporcie CSV, więc przywrócenie wykresu to dodanie
+   * karty, nie odtwarzanie warstwy liczącej.
+   */
   const data = useLiveQuery(async () => {
-    const [entries, logs, cardio, intake, plan, measurements] = await Promise.all([
+    const [entries, logs, measurements] = await Promise.all([
       weightRepo.all(),
       sessionLogRepo.all(),
-      sessionLogRepo.allCardio(),
-      mealLogRepo.dailyIntake(),
-      planRepo.active(),
       bodyMeasurementRepo.all(),
     ])
-
-    const sets = (
-      await Promise.all(logs.map((log) => sessionLogRepo.setsForSession(log.id)))
-    ).flat()
-
-    const mealLogs = (
-      await Promise.all(intake.map((day) => mealLogRepo.byDate(day.date)))
-    ).flat()
-
-    // Fazę deloadu zna plan, nie log — zbieramy tygodnie z planu.
-    const deloadWeekStarts = new Set<string>()
-    if (plan) {
-      for (let week = 0; week < plan.weeks; week++) {
-        const sessions = await planRepo.sessionsForWeek(plan.id, week)
-        const first = sessions[0]
-        if (first?.phase === 'deload') deloadWeekStarts.add(startOfWeek(first.date))
-      }
-    }
-
-    return { entries, logs, cardio, sets, mealLogs, deloadWeekStarts, measurements }
+    return { entries, logs, measurements }
   }, [])
 
-  if (!data || !targetsState) return <Spinner />
+  if (!data) return <Spinner />
 
   const entries = withinRange(data.entries, today, range)
   const logs = withinRange(data.logs, today, range)
-  const mealLogs = withinRange(data.mealLogs, today, range)
   const measurements = withinRange(data.measurements, today, range)
 
   const availableMetrics = measuredMetrics(measurements, BODY_METRICS)
@@ -112,9 +88,6 @@ export function StatsScreen({ profile }: { profile: Profile }) {
   const bodySeries = activeMetric ? bodyMetricSeries(measurements, activeMetric) : null
 
   const trend = weightTrend(entries)
-  const volume = weeklyVolume(logs, data.sets, data.deloadWeekStarts)
-  const distance = weeklyDistance(logs, data.cardio)
-  const kcal = dailyKcal(mealLogs)
   const plan = adherence(logs)
 
   const trendKg = trend.at(-1)?.trendKg ?? null
@@ -363,238 +336,6 @@ export function StatsScreen({ profile }: { profile: Profile }) {
         )}
       </ChartCard>
 
-      {/* ── Objętość: jedna seria, deload wyróżniony szarym ── */}
-      <ChartCard
-        title="Objętość treningowa"
-        hint="Suma ciężar × powtórzenia w tygodniu. Tygodnie deloadu są szare — jeśli periodyzacja działa, widać na nich wyraźny spadek."
-        isEmpty={volume.length === 0}
-        emptyMessage="Brak zalogowanych serii w tym zakresie."
-        legend={[
-          { label: 'Akumulacja', color: CHART.series1 },
-          { label: 'Deload', color: CHART.context },
-        ]}
-        table={{
-          headers: ['Tydzień', 'Objętość [kg]', 'Serie', 'Sesje', 'Faza'],
-          rows: volume.map((week) => [
-            week.weekStart,
-            formatThousands(week.volumeKg),
-            week.sets,
-            week.sessions,
-            week.isDeload ? 'deload' : 'akumulacja',
-          ]),
-        }}
-      >
-        <div style={{ height: CHART_HEIGHT }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={volume}
-              margin={{ top: 8, right: 8, bottom: 0, left: -12 }}
-              barCategoryGap="20%"
-            >
-              <CartesianGrid stroke={CHART.grid} strokeDasharray="0" vertical={false} />
-              <XAxis dataKey="weekStart" tickFormatter={shortDate} {...AXIS_PROPS} />
-              <YAxis width={44} tickFormatter={formatThousands} {...AXIS_PROPS} />
-              <Tooltip
-                cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-                content={({ active, payload }) => {
-                  if (!active || !payload?.length) return null
-                  const point = payload[0]?.payload as (typeof volume)[number] | undefined
-                  if (!point) return null
-                  const rows: TooltipRow[] = [
-                    {
-                      label: 'Objętość',
-                      value: `${formatThousands(point.volumeKg)} kg`,
-                      color: point.isDeload ? CHART.context : CHART.series1,
-                    },
-                    { label: 'Serie', value: String(point.sets) },
-                    { label: 'Sesje', value: String(point.sessions) },
-                  ]
-                  return (
-                    <ChartTooltip
-                      title={`Tydzień od ${point.weekStart}${point.isDeload ? ' · deload' : ''}`}
-                      rows={rows}
-                    />
-                  )
-                }}
-              />
-              <Bar dataKey="volumeKg" radius={[4, 4, 0, 0]} maxBarSize={24} isAnimationActive={false}>
-                {volume.map((week) => (
-                  <Cell
-                    key={week.weekStart}
-                    fill={week.isDeload ? CHART.context : CHART.series1}
-                  />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </ChartCard>
-
-      {/* ── Kalorie: część-do-całości + linia celu ── */}
-      <ChartCard
-        title="Kalorie"
-        hint={`Dni bez wpisu są pomijane, nie zerowane. Linia to cel: ${targetsState.targets.kcal} kcal.`}
-        isEmpty={kcal.length === 0}
-        emptyMessage="Brak zalogowanych posiłków w tym zakresie."
-        legend={[
-          { label: 'Z planu', color: CHART.series1 },
-          { label: 'Poza planem', color: CHART.series2 },
-        ]}
-        table={{
-          headers: ['Data', 'Z planu', 'Poza planem', 'Razem'],
-          rows: kcal.map((day) => [day.date, day.fromPlan, day.manual, day.total]),
-        }}
-      >
-        <div style={{ height: CHART_HEIGHT }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={kcal}
-              margin={{ top: 8, right: 8, bottom: 0, left: -12 }}
-              barCategoryGap="20%"
-            >
-              <CartesianGrid stroke={CHART.grid} strokeDasharray="0" vertical={false} />
-              <XAxis dataKey="date" tickFormatter={shortDate} {...AXIS_PROPS} />
-              <YAxis width={44} tickFormatter={formatThousands} {...AXIS_PROPS} />
-              <Tooltip
-                cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-                content={({ active, payload }) => {
-                  if (!active || !payload?.length) return null
-                  const point = payload[0]?.payload as (typeof kcal)[number] | undefined
-                  if (!point) return null
-                  return (
-                    <ChartTooltip
-                      title={point.date}
-                      rows={[
-                        { label: 'Z planu', value: `${point.fromPlan} kcal`, color: CHART.series1 },
-                        {
-                          label: 'Poza planem',
-                          value: `${point.manual} kcal`,
-                          color: CHART.series2,
-                        },
-                        { label: 'Razem', value: `${point.total} kcal` },
-                      ]}
-                    />
-                  )
-                }}
-              />
-              <ReferenceLine
-                y={targetsState.targets.kcal}
-                stroke={CHART.grid}
-                strokeWidth={1}
-                ifOverflow="extendDomain"
-              />
-              {/* Obrys w kolorze tła to przerwa między segmentami, nie ramka. */}
-              <Bar
-                dataKey="fromPlan"
-                stackId="kcal"
-                fill={CHART.series1}
-                stroke={CHART.surface}
-                strokeWidth={2}
-                maxBarSize={24}
-                isAnimationActive={false}
-              />
-              <Bar
-                dataKey="manual"
-                stackId="kcal"
-                fill={CHART.series2}
-                stroke={CHART.surface}
-                strokeWidth={2}
-                radius={[4, 4, 0, 0]}
-                maxBarSize={24}
-                isAnimationActive={false}
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </ChartCard>
-
-      {/* ── Dystanse: dwie serie obok siebie, nie w stosie ── */}
-      <ChartCard
-        title="Dystanse"
-        hint="Obok siebie, nie w stosie — suma kilometrów biegu i metrów pływania nie jest sensowną liczbą."
-        isEmpty={distance.length === 0}
-        emptyMessage="Brak zalogowanych sesji cardio w tym zakresie."
-        legend={[
-          { label: 'Bieganie', color: CHART.series1 },
-          { label: 'Pływanie', color: CHART.series2 },
-          { label: 'Spacer', color: CHART.series3 },
-        ]}
-        table={{
-          headers: ['Tydzień', 'Bieganie [m]', 'Pływanie [m]', 'Spacer [m]'],
-          rows: distance.map((week) => [
-            week.weekStart,
-            formatThousands(week.runM),
-            formatThousands(week.swimM),
-            formatThousands(week.walkM),
-          ]),
-        }}
-      >
-        <div style={{ height: CHART_HEIGHT }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={distance}
-              margin={{ top: 8, right: 8, bottom: 0, left: -12 }}
-              barCategoryGap="20%"
-              barGap={2}
-            >
-              <CartesianGrid stroke={CHART.grid} strokeDasharray="0" vertical={false} />
-              <XAxis dataKey="weekStart" tickFormatter={shortDate} {...AXIS_PROPS} />
-              <YAxis width={44} tickFormatter={formatThousands} {...AXIS_PROPS} />
-              <Tooltip
-                cursor={{ fill: 'rgba(255,255,255,0.04)' }}
-                content={({ active, payload }) => {
-                  if (!active || !payload?.length) return null
-                  const point = payload[0]?.payload as (typeof distance)[number] | undefined
-                  if (!point) return null
-                  return (
-                    <ChartTooltip
-                      title={`Tydzień od ${point.weekStart}`}
-                      rows={[
-                        {
-                          label: 'Bieganie',
-                          value: `${formatThousands(point.runM)} m`,
-                          color: CHART.series1,
-                        },
-                        {
-                          label: 'Pływanie',
-                          value: `${formatThousands(point.swimM)} m`,
-                          color: CHART.series2,
-                        },
-                        {
-                          label: 'Spacer',
-                          value: `${formatThousands(point.walkM)} m`,
-                          color: CHART.series3,
-                        },
-                      ]}
-                    />
-                  )
-                }}
-              />
-              <Bar
-                dataKey="runM"
-                fill={CHART.series1}
-                radius={[4, 4, 0, 0]}
-                maxBarSize={24}
-                isAnimationActive={false}
-              />
-              <Bar
-                dataKey="swimM"
-                fill={CHART.series2}
-                radius={[4, 4, 0, 0]}
-                maxBarSize={24}
-                isAnimationActive={false}
-              />
-              <Bar
-                dataKey="walkM"
-                fill={CHART.series3}
-                radius={[4, 4, 0, 0]}
-                maxBarSize={24}
-                isAnimationActive={false}
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </ChartCard>
     </Screen>
   )
 }

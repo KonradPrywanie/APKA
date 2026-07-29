@@ -1,16 +1,34 @@
 import type { Recipe } from '@/domain/types'
 
 /**
- * Baza przepisów — 13 pozycji pod SPIKE diety (Faza 1.5). Docelowo 60–80.
+ * Baza przepisów. Docelowo 60–80 pozycji.
  *
  * Przepis, a nie pojedynczy produkt, jest jednostką, którą operuje solver.
- * Dobór luzem po produktach daje wyniki typu „203 g kurczaka + 31 g ryżu",
+ * Dobór luzem po produktach daje wyniki typu „203 g kurczaka + 31 g kaszy",
  * czyli matematycznie zgodne i praktycznie bezużyteczne.
  *
  * Dobór celowo różnicuje profile makroskładnikowe — solver potrzebuje
  * i pozycji wysokobiałkowych o niskim tłuszczu (tuńczyk, twaróg), i tłustych
  * (jajecznica, łosoś), i węglowodanowych (soczewica, makaron). Bez tej
  * rozpiętości nie da się trafić w makra przy różnych celach kalorycznych.
+ *
+ * **Preferencje gospodarstwa domowego** — zgłoszone przez użytkowniczkę
+ * i wpisane w KATALOG, nie w profil. To rozróżnienie jest istotne: wykluczenia
+ * w profilu dotyczą tylko nowo zakładanych profili, a te reguły mają
+ * obowiązywać od zaraz, dla profilu już zapisanego w przeglądarce.
+ *  - **Bez kalafiora.** Nie ma go w bazie i nie ma jak wejść — pilnuje tego
+ *    `BANNED_INGREDIENT_TERMS` w `lib/catalog.ts`, więc dopisanie produktu
+ *    przez nieuwagę nie wpuści go do jadłospisu.
+ *  - **Z kasz tylko gryczana.** Zakaz dotyczy KASZ — pęczak, jaglana,
+ *    jęczmienna, kuskus, bulgur nie wchodzą. Ryż i makaron są dozwolone
+ *    i zostają w przepisach; ograniczenie mówi tylko, że gdy w daniu jest
+ *    kasza, to jest to kasza gryczana.
+ *  - **Ziemniaki chętnie i w dużych porcjach** — stąd trzy pozycje
+ *    ziemniaczane i porcje 400 g, wyraźnie powyżej typowych 200–250 g.
+ *
+ * Sloty: `lunch` (obiad), `afternoon` (posiłek po pracy), `dinner` (kolacja).
+ * Slotu `snack` w przepisach NIE MA — słodka przekąska jest wpisywana ręcznie
+ * z odłożonego budżetu (patrz `domain/diet/sweetSnack.ts`).
  *
  * `scalable: false` zostawiamy tylko dla przypraw. Produkty dyskretne
  * (jajka, kromki, banany) są skalowalne — ich `roundToG` równa się masie
@@ -20,11 +38,11 @@ import type { Recipe } from '@/domain/types'
  * zaproponuje 2,5× owsiankę, żeby dobić do kalorii.
  */
 export const RECIPES: Recipe[] = [
-  // ── Śniadania i przekąski ───────────────────────────────────────────
+  // ── Posiłki po pracy (lekkie, szybkie) ──────────────────────────────
   {
     id: 'oatmeal-banana-pb',
     name: 'Owsianka z bananem i masłem orzechowym',
-    slots: ['breakfast', 'snack'],
+    slots: ['afternoon'],
     ingredients: [
       { productId: 'oats', baseGrams: 60, scalable: true },
       { productId: 'milk-2', baseGrams: 250, scalable: true },
@@ -46,7 +64,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'scrambled-eggs-cheese',
     name: 'Jajecznica z pomidorem i serem',
-    slots: ['breakfast', 'dinner'],
+    slots: ['afternoon', 'dinner'],
     ingredients: [
       { productId: 'egg', baseGrams: 165, scalable: true }, // 3 szt., skok co 55 g
       { productId: 'tomato', baseGrams: 130, scalable: true },
@@ -70,7 +88,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'quark-bread-tomato',
     name: 'Twaróg z chlebem żytnim i pomidorem',
-    slots: ['breakfast', 'snack'],
+    slots: ['afternoon'],
     ingredients: [
       { productId: 'quark-semi', baseGrams: 200, scalable: true },
       { productId: 'rye-bread', baseGrams: 80, scalable: true }, // 2 kromki
@@ -93,7 +111,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'yogurt-almonds-banana',
     name: 'Jogurt grecki z migdałami i bananem',
-    slots: ['breakfast', 'snack'],
+    slots: ['afternoon'],
     ingredients: [
       { productId: 'greek-yogurt', baseGrams: 250, scalable: true },
       { productId: 'almonds', baseGrams: 25, scalable: true },
@@ -110,7 +128,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'pb-bread-banana',
     name: 'Kanapki z masłem orzechowym i bananem',
-    slots: ['breakfast', 'snack'],
+    slots: ['afternoon'],
     ingredients: [
       { productId: 'rye-bread', baseGrams: 80, scalable: true },
       { productId: 'peanut-butter', baseGrams: 30, scalable: true },
@@ -127,7 +145,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'tuna-rye-tomato',
     name: 'Tuńczyk na chlebie żytnim z pomidorem',
-    slots: ['snack', 'dinner'],
+    slots: ['afternoon', 'dinner'],
     ingredients: [
       { productId: 'tuna-canned', baseGrams: 120, scalable: true },
       { productId: 'rye-bread', baseGrams: 80, scalable: true },
@@ -178,7 +196,7 @@ export const RECIPES: Recipe[] = [
     slots: ['lunch', 'dinner'],
     ingredients: [
       { productId: 'salmon', baseGrams: 150, scalable: true },
-      { productId: 'potato', baseGrams: 300, scalable: true },
+      { productId: 'potato', baseGrams: 400, scalable: true },
       { productId: 'zucchini', baseGrams: 200, scalable: true },
       { productId: 'olive-oil', baseGrams: 10, scalable: true },
       { productId: 'salt', baseGrams: 2, scalable: false },
@@ -220,19 +238,19 @@ export const RECIPES: Recipe[] = [
     maxScale: 1.8,
   },
   {
-    id: 'lentils-carrot-rice',
-    name: 'Soczewica z marchewką i ryżem',
+    id: 'lentils-carrot-buckwheat',
+    name: 'Soczewica z marchewką i kaszą gryczaną',
     slots: ['lunch', 'dinner'],
     ingredients: [
       { productId: 'red-lentils', baseGrams: 100, scalable: true },
       { productId: 'carrot', baseGrams: 150, scalable: true },
-      { productId: 'rice-white', baseGrams: 50, scalable: true },
+      { productId: 'buckwheat', baseGrams: 50, scalable: true },
       { productId: 'olive-oil', baseGrams: 10, scalable: true },
       { productId: 'garlic', baseGrams: 10, scalable: false },
       { productId: 'salt', baseGrams: 2, scalable: false },
     ],
     steps: [
-      'Soczewicę i ryż ugotuj osobno.',
+      'Soczewicę i kaszę gryczaną ugotuj osobno.',
       'Marchewkę pokrój, podduś na oliwie z czosnkiem 8 minut.',
       'Wszystko połącz, dopraw.',
     ],
@@ -295,7 +313,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'tofu-scramble-spinach',
     name: 'Tofucznica ze szpinakiem',
-    slots: ['breakfast', 'dinner'],
+    slots: ['afternoon', 'dinner'],
     ingredients: [
       { productId: 'tofu', baseGrams: 200, scalable: true },
       { productId: 'spinach', baseGrams: 100, scalable: true },
@@ -348,7 +366,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'quark-yogurt-spinach',
     name: 'Twaróg z jogurtem i szpinakiem',
-    slots: ['breakfast', 'snack'],
+    slots: ['afternoon'],
     ingredients: [
       { productId: 'quark-semi', baseGrams: 250, scalable: true },
       { productId: 'greek-yogurt', baseGrams: 150, scalable: true },
@@ -367,21 +385,21 @@ export const RECIPES: Recipe[] = [
     maxScale: 1.8,
   },
   {
-    id: 'turkey-rice-spinach',
-    name: 'Indyk z ryżem i szpinakiem',
+    id: 'turkey-buckwheat-spinach',
+    name: 'Indyk z kaszą gryczaną i szpinakiem',
     slots: ['lunch', 'dinner'],
     ingredients: [
       { productId: 'turkey-breast', baseGrams: 180, scalable: true },
-      { productId: 'rice-white', baseGrams: 60, scalable: true },
+      { productId: 'buckwheat', baseGrams: 60, scalable: true },
       { productId: 'spinach', baseGrams: 150, scalable: true },
       { productId: 'olive-oil', baseGrams: 5, scalable: true },
       { productId: 'garlic', baseGrams: 10, scalable: false },
       { productId: 'salt', baseGrams: 2, scalable: false },
     ],
     steps: [
-      'Ryż ugotuj według opakowania.',
+      'Kaszę gryczaną ugotuj według opakowania.',
       'Indyka pokrój, obsmaż na oliwie 8 minut.',
-      'Dodaj szpinak i czosnek, duś 3 minuty. Połącz z ryżem.',
+      'Dodaj szpinak i czosnek, duś 3 minuty. Połącz z kaszą.',
     ],
     prepMinutes: 22,
     batchFriendly: true,
@@ -422,7 +440,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'tofu-pepper-snack',
     name: 'Tofu marynowane z papryką',
-    slots: ['breakfast', 'snack'],
+    slots: ['afternoon'],
     ingredients: [
       { productId: 'tofu', baseGrams: 200, scalable: true },
       { productId: 'bell-pepper', baseGrams: 100, scalable: true },
@@ -438,6 +456,84 @@ export const RECIPES: Recipe[] = [
     batchFriendly: true,
     tags: ['przekąska', 'roślinne', 'wysokobiałkowe', 'bez gotowania'],
     dietStyles: ['omnivore', 'vegetarian', 'vegan', 'pescatarian'],
+    minScale: 0.6,
+    maxScale: 1.8,
+  },
+
+  // ── Ziemniaczane ────────────────────────────────────────────────────
+  // Ziemniaki są tu ulubionym węglowodanem, więc porcje są duże (400 g
+  // zamiast typowych 200–250 g) i mają własne trzy pozycje. To nie jest
+  // ustępstwo dietetyczne: 400 g ziemniaków to ~310 kcal, czyli tyle samo
+  // co 90 g suchej kaszy, tylko z większą objętością i lepszą sytością.
+  {
+    id: 'chicken-potato-carrot',
+    name: 'Kurczak z ziemniakami i marchewką',
+    slots: ['lunch', 'dinner'],
+    ingredients: [
+      { productId: 'chicken-breast', baseGrams: 160, scalable: true },
+      { productId: 'potato', baseGrams: 400, scalable: true },
+      { productId: 'carrot', baseGrams: 150, scalable: true },
+      { productId: 'olive-oil', baseGrams: 10, scalable: true },
+      { productId: 'garlic', baseGrams: 10, scalable: false },
+      { productId: 'salt', baseGrams: 2, scalable: false },
+      { productId: 'pepper', baseGrams: 1, scalable: false },
+    ],
+    steps: [
+      'Ziemniaki pokrój na cząstki, ugotuj lub upiecz 25 minut.',
+      'Kurczaka pokrój, obsmaż na oliwie z czosnkiem 8 minut.',
+      'Marchewkę zetrzyj lub podduś. Dopraw solą i pieprzem.',
+    ],
+    prepMinutes: 35,
+    batchFriendly: true,
+    tags: ['obiad', 'wysokobiałkowe', 'ziemniaki'],
+    dietStyles: ['omnivore'],
+    minScale: 0.6,
+    maxScale: 1.8,
+  },
+  {
+    id: 'potato-quark-spinach',
+    name: 'Ziemniaki z twarogiem i szpinakiem',
+    slots: ['afternoon', 'dinner'],
+    ingredients: [
+      { productId: 'potato', baseGrams: 400, scalable: true },
+      { productId: 'quark-semi', baseGrams: 200, scalable: true },
+      { productId: 'spinach', baseGrams: 100, scalable: true },
+      { productId: 'olive-oil', baseGrams: 5, scalable: true },
+      { productId: 'salt', baseGrams: 2, scalable: false },
+      { productId: 'pepper', baseGrams: 1, scalable: false },
+    ],
+    steps: [
+      'Ziemniaki ugotuj w mundurkach.',
+      'Twaróg rozetrzyj z oliwą, wmieszaj posiekany szpinak.',
+      'Podawaj obok gorących ziemniaków. Dopraw.',
+    ],
+    prepMinutes: 30,
+    batchFriendly: true,
+    tags: ['kolacja', 'wysokobiałkowe', 'ziemniaki'],
+    dietStyles: ['omnivore', 'vegetarian', 'pescatarian'],
+    minScale: 0.6,
+    maxScale: 1.7,
+  },
+  {
+    id: 'turkey-potato-zucchini',
+    name: 'Indyk z ziemniakami i cukinią',
+    slots: ['lunch', 'dinner'],
+    ingredients: [
+      { productId: 'turkey-breast', baseGrams: 170, scalable: true },
+      { productId: 'potato', baseGrams: 400, scalable: true },
+      { productId: 'zucchini', baseGrams: 200, scalable: true },
+      { productId: 'olive-oil', baseGrams: 10, scalable: true },
+      { productId: 'salt', baseGrams: 2, scalable: false },
+    ],
+    steps: [
+      'Ziemniaki i cukinię pokrój, ułóż na blasze, skrop oliwą.',
+      'Piecz 25 minut w 200 °C.',
+      'Indyka obsmaż na patelni 8 minut, dopraw solą.',
+    ],
+    prepMinutes: 35,
+    batchFriendly: true,
+    tags: ['obiad', 'wysokobiałkowe', 'niskotłuszczowe', 'ziemniaki'],
+    dietStyles: ['omnivore'],
     minScale: 0.6,
     maxScale: 1.8,
   },

@@ -128,27 +128,40 @@ export function PlanRenewalCard({
   )
 }
 
-/** Trzy sytuacje: plan wyczerpany, ostatni tydzień, środek planu. */
+/**
+ * Trzy sytuacje: plan wyczerpany, ostatni tydzień, środek planu.
+ *
+ * Wszystkie trzy mają TĘ SAMĄ akcję — „wygeneruj plan na kolejne dwa
+ * tygodnie". Dawne „wygeneruj plan od nowa" sugerowało start od zera, czyli
+ * dokładnie to, czego generator NIE robi: ciężary, dystanse i pozycja w cyklu
+ * są przenoszone, a jeśli w logu jest więcej niż w planie (dłuższy bieg,
+ * dłuższy dystans w basenie, cięższa seria), to nowy plan startuje od tych
+ * wartości. Nazwa przycisku ma to mówić.
+ */
 function renewalCopy(timeline: PlanTimeline): { title: string; hint: string; action: string } {
-  const action = `Odnów plan na kolejne ${weeksLabel(DEFAULT_PLAN_WEEKS)}`
+  const action = `Wygeneruj plan na kolejne ${weeksLabel(DEFAULT_PLAN_WEEKS)}`
+  const carryOver =
+    'Nowy plan startuje od tego, co faktycznie zrobiłaś: cięższe serie, dłuższy bieg ' +
+    'i dłuższy dystans w basenie podnoszą punkt wyjścia. Zalogowane treningi zostają nietknięte.'
+
   if (timeline.isFinished) {
     return {
       title: 'Plan się zakończył',
-      hint: `Plan obejmował okres do ${timeline.lastDate}. Nowy zacznie się dziś i policzy obciążenia oraz dystanse z tego, co w tym czasie zrobiłaś.`,
+      hint: `Plan obejmował okres do ${timeline.lastDate}. ${carryOver}`,
       action,
     }
   }
   if (timeline.isFinalWeek) {
     return {
       title: 'Plan kończy się w tym tygodniu',
-      hint: `Ostatni dzień to ${timeline.lastDate}. Możesz odnowić plan już teraz — osiągnięte ciężary i dystanse zostaną przeniesione, a rytm bloków pobiegnie dalej.`,
+      hint: `Ostatni dzień to ${timeline.lastDate}. Możesz wygenerować kolejne dwa tygodnie już teraz — ${carryOver}`,
       action,
     }
   }
   return {
-    title: 'Nowy plan',
-    hint: 'Regeneracja archiwizuje obecny plan. Zalogowane treningi zostają nietknięte, osiągnięte ciężary, dystanse i pozycja w cyklu są przenoszone.',
-    action: 'Wygeneruj plan od nowa',
+    title: 'Kolejne dwa tygodnie',
+    hint: `Obecny plan zostanie zarchiwizowany. ${carryOver} Rytm bloków 3 + 1 biegnie dalej, więc deload wypadnie w swoim terminie.`,
+    action,
   }
 }
 

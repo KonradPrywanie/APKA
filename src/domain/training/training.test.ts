@@ -54,7 +54,7 @@ function profile(patch: Partial<Profile> = {}): Profile {
     diet: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
     cooking: { weekdayMinutes: 30, prepStyle: 'daily' },
     injuries: [],
-    mealSplit: { breakfast: 0.25, lunch: 0.35, snack: 0.15, dinner: 0.25 },
+    mealSplit: { lunch: 0.4, afternoon: 0.25, dinner: 0.35 },
     kcalOverride: null,
     ...patch,
   }

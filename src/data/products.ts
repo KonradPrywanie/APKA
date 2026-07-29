@@ -190,7 +190,10 @@ export const PRODUCTS: Product[] = [
     roundToG: 10,
     packSizeG: 1000,
     pantryStaple: false,
-    tags: ['węglowodany', 'kasze'],
+    // Ryż NIE jest kaszą i tag ma to odzwierciedlać: reguła „z kasz tylko
+    // gryczana" dotyczy kasz, a ryż jest dozwolony. `shoppingCategory` zostaje
+    // przy kaszach, bo to półka w sklepie, nie klasyfikacja produktu.
+    tags: ['węglowodany', 'ryż'],
     allergens: [],
     dietStyles: ['omnivore', 'vegetarian', 'vegan', 'pescatarian'],
     shoppingCategory: 'Kasze i makarony',

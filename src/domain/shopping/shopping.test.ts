@@ -5,7 +5,7 @@ import { RECIPES } from '@/data/recipes'
 import { macros } from '../calc/macros'
 import { solveWeek, type DietCatalog } from '../diet/solver'
 import { buildShoppingList, dietWeekToDays, groupByCategory } from './aggregate'
-import { formatAmount, formatNumber, fromGrams, packsNeeded, toGrams } from './units'
+import { formatAmount, formatNumber, fromGrams, toGrams } from './units'
 
 function productOf(id: string): Product {
   const product = PRODUCTS_BY_ID.get(id)
@@ -74,26 +74,11 @@ describe('formatAmount', () => {
   })
 })
 
-describe('packsNeeded', () => {
-  it('zaokrągla w górę do pełnych opakowań', () => {
-    const rice = productOf('rice-white') // 1000 g
-    expect(packsNeeded(1800, rice)).toBe(2)
-    expect(packsNeeded(1000, rice)).toBe(1)
-    expect(packsNeeded(1001, rice)).toBe(2)
-    expect(packsNeeded(100, rice)).toBe(1)
-  })
-
-  it('zwraca null dla produktów sprzedawanych luzem', () => {
-    expect(packsNeeded(500, productOf('tomato'))).toBeNull()
-    expect(packsNeeded(500, productOf('banana'))).toBeNull()
-  })
-})
-
 describe('buildShoppingList', () => {
   const catalog: DietCatalog = { recipes: RECIPES, products: PRODUCTS_BY_ID }
   const week = solveWeek({
     targets: macros({ kcal: 2207, goal: 'cut', weightKg: 80, heightCm: 180 }).macros,
-    mealSplit: { breakfast: 0.25, lunch: 0.35, snack: 0.15, dinner: 0.25 },
+    mealSplit: { lunch: 0.4, afternoon: 0.25, dinner: 0.35 },
     restrictions: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
     catalog,
     seedBase: 'zakupy',
@@ -153,14 +138,24 @@ describe('buildShoppingList', () => {
     expect(checked).toBeGreaterThan(0)
   })
 
-  it('produkty w opakowaniach mają policzoną liczbę opakowań', () => {
+  it('KRYTYCZNE: pokazuje ilość potrzebną, nie zaokrągloną do opakowań', () => {
+    // Zaokrąglanie w górę do gramatury opakowania („1,8 kg → 2 × 1 kg") mieszało
+    // dwie różne informacje i kazało kupować rzeczy, których kupować nie trzeba.
     let checked = 0
+    const expected = new Map<string, number>()
+    for (const { day } of week) {
+      for (const meal of day?.meals ?? []) {
+        for (const ing of meal.ingredients) {
+          expected.set(ing.productId, (expected.get(ing.productId) ?? 0) + ing.grams)
+        }
+      }
+    }
+
     for (const item of list.items) {
       const product = productOf(item.productId)
       if (!product.packSizeG) continue
       checked++
-      expect(item.packs, product.name).toBe(Math.ceil(item.totalG / product.packSizeG - 1e-9))
-      expect((item.packs as number) * product.packSizeG).toBeGreaterThanOrEqual(item.totalG)
+      expect(item.totalG, product.name).toBe(Math.round(expected.get(item.productId) as number))
     }
     expect(checked).toBeGreaterThan(0)
   })
@@ -208,7 +203,7 @@ describe('groupByCategory', () => {
   const catalog: DietCatalog = { recipes: RECIPES, products: PRODUCTS_BY_ID }
   const week = solveWeek({
     targets: macros({ kcal: 2400, goal: 'maintain', weightKg: 80, heightCm: 180 }).macros,
-    mealSplit: { breakfast: 0.25, lunch: 0.35, snack: 0.15, dinner: 0.25 },
+    mealSplit: { lunch: 0.4, afternoon: 0.25, dinner: 0.35 },
     restrictions: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
     catalog,
     seedBase: 'grupy',

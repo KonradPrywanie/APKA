@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { Macros, MealSlot, NutritionTargets, PlannedMeal, Profile } from '@/domain/types'
 import type { ScaledMeal } from '@/domain/diet/scaling'
+import { SWEET_SNACK, SWEET_SNACK_LABEL } from '@/domain/diet/sweetSnack'
 import { dietRepo, MEAL_SLOT_ORDER } from '@/db/dietRepo'
 import { mealLogRepo } from '@/db/repositories'
 import { shoppingRepo } from '@/db/shoppingRepo'
@@ -35,6 +36,7 @@ export function DietDayPanel({
 }) {
   const [substituteSlot, setSubstituteSlot] = useState<MealSlot | null>(null)
   const [manualOpen, setManualOpen] = useState(false)
+  const [snackOpen, setSnackOpen] = useState(false)
 
   const data = useLiveQuery(async () => {
     const [meals, logs] = await Promise.all([
@@ -45,6 +47,8 @@ export function DietDayPanel({
   }, [date])
 
   if (!data) return <Spinner />
+
+  const snackLog = data.logs.find((log) => log.slot === 'snack' && log.source === 'manual')
 
   if (data.meals.length === 0) {
     return (
@@ -72,6 +76,23 @@ export function DietDayPanel({
 
       <div className="grid gap-2">
         {MEAL_SLOT_ORDER.map((slot) => {
+          /**
+           * Słodka przekąska stoi w kolejności dnia jak każdy inny posiłek,
+           * ale nie pochodzi z solvera — ma odłożony budżet i pustą treść.
+           * Bez tej pozycji rezerwa 100 kcal byłaby niewidoczna i wyglądałaby
+           * jak błąd w wyliczeniach („dlaczego posiłki nie sumują się do celu?").
+           */
+          if (slot === 'snack') {
+            return (
+              <SweetSnackCard
+                key="snack"
+                log={snackLog}
+                onOpen={() => setSnackOpen(true)}
+                onRemove={() => (snackLog ? mealLogRepo.softDelete(snackLog.id) : undefined)}
+              />
+            )
+          }
+
           const meal = bySlot.get(slot)
           if (!meal) return null
           return (
@@ -92,8 +113,10 @@ export function DietDayPanel({
 
       <ManualLogButton onOpen={() => setManualOpen(true)} />
 
-      {data.logs.some((l) => l.source === 'manual') && (
-        <ManualLogList logs={data.logs.filter((l) => l.source === 'manual')} />
+      {data.logs.some((l) => l.source === 'manual' && l.slot !== 'snack') && (
+        <ManualLogList
+          logs={data.logs.filter((l) => l.source === 'manual' && l.slot !== 'snack')}
+        />
       )}
 
       <SubstituteSheet
@@ -105,7 +128,59 @@ export function DietDayPanel({
         onClose={() => setSubstituteSlot(null)}
       />
       <ManualLogSheet open={manualOpen} date={date} onClose={() => setManualOpen(false)} />
+      <ManualLogSheet
+        open={snackOpen}
+        date={date}
+        slot="snack"
+        title={SWEET_SNACK_LABEL}
+        intro={`Budżet ${SWEET_SNACK.kcal} kcal jest już odłożony z celu dziennego — wpisz, co to było. Jeśli wyszło więcej, dzień nadal się policzy, tylko bilans będzie wyższy.`}
+        preset={SWEET_SNACK}
+        onClose={() => setSnackOpen(false)}
+      />
     </div>
+  )
+}
+
+/**
+ * Stała pozycja: słodka przekąska.
+ *
+ * Nie jest propozycją z katalogu, bo solver nie ma jak zaproponować „czegoś
+ * słodkiego" z bazy obiadowej — wyszedłby jogurt w miejscu batonika. Zamiast
+ * tego pokazujemy odłożony budżet i pole do wpisania, co faktycznie zostało
+ * zjedzone.
+ */
+function SweetSnackCard({
+  log,
+  onOpen,
+  onRemove,
+}: {
+  log: { id: string; label?: string; macros: Macros } | undefined
+  onOpen: () => void
+  onRemove: () => void
+}) {
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs tracking-wide text-[var(--color-text-dim)] uppercase">
+            {MEAL_SLOT_LABELS.snack}
+          </p>
+          <p className="mt-0.5 font-medium">{log?.label ?? 'Do wpisania'}</p>
+          <p className="mt-0.5 text-sm text-[var(--color-text-dim)]">
+            {log
+              ? `${log.macros.kcal} kcal`
+              : `budżet ${SWEET_SNACK.kcal} kcal — odłożony z celu dziennego`}
+          </p>
+        </div>
+        {log ? (
+          <Button variant="ghost" onClick={onRemove}>
+            Usuń
+          </Button>
+        ) : (
+          <Button onClick={onOpen}>Wpisz</Button>
+        )}
+      </div>
+    </Card>
   )
 }
 
@@ -300,13 +375,29 @@ function SubstituteSheet({
 
 const EMPTY_MANUAL = { label: '', kcal: null, proteinG: null, fatG: null, carbsG: null }
 
+/**
+ * Ręczny wpis — i dla odstępstwa od planu, i dla słodkiej przekąski.
+ *
+ * Jeden komponent na oba przypadki, bo różnią się wyłącznie slotem, tytułem
+ * i wartościami startowymi. Dwie kopie tego formularza rozjechałyby się przy
+ * pierwszej zmianie walidacji.
+ */
 function ManualLogSheet({
   open,
   date,
+  slot = 'snack',
+  title = 'Zjadłem coś innego',
+  intro = 'Makra są opcjonalne, kalorie nie. Bez zalogowanych odstępstw dzienny bilans kłamie, a realnego wydatku nie da się policzyć.',
+  preset,
   onClose,
 }: {
   open: boolean
   date: string
+  slot?: MealSlot
+  title?: string
+  intro?: string
+  /** Wartości startowe — dla przekąski wypełniamy odłożonym budżetem. */
+  preset?: Macros
   onClose: () => void
 }) {
   const [form, setForm] = useState<{
@@ -315,7 +406,17 @@ function ManualLogSheet({
     proteinG: number | null
     fatG: number | null
     carbsG: number | null
-  }>(EMPTY_MANUAL)
+  }>(() =>
+    preset
+      ? {
+          label: '',
+          kcal: preset.kcal,
+          proteinG: preset.proteinG,
+          fatG: preset.fatG,
+          carbsG: preset.carbsG,
+        }
+      : EMPTY_MANUAL,
+  )
   const [busy, setBusy] = useState(false)
 
   const valid = form.label.trim().length > 0 && form.kcal !== null && form.kcal > 0
@@ -324,13 +425,13 @@ function ManualLogSheet({
     if (!valid) return
     setBusy(true)
     try {
-      await mealLogRepo.logManual(date, 'snack', form.label.trim(), {
+      await mealLogRepo.logManual(date, slot, form.label.trim(), {
         kcal: Math.round(form.kcal as number),
         proteinG: form.proteinG ?? 0,
         fatG: form.fatG ?? 0,
         carbsG: form.carbsG ?? 0,
       })
-      setForm(EMPTY_MANUAL)
+      setForm(preset ? { ...EMPTY_MANUAL, ...preset, label: '' } : EMPTY_MANUAL)
       onClose()
     } finally {
       setBusy(false)
@@ -338,11 +439,8 @@ function ManualLogSheet({
   }
 
   return (
-    <Sheet open={open} title="Zjadłem coś innego" onClose={onClose}>
-      <p className="mb-3 text-sm text-[var(--color-text-dim)]">
-        Makra są opcjonalne, kalorie nie. Bez zalogowanych odstępstw dzienny bilans
-        kłamie, a realny wydatek nie da się policzyć.
-      </p>
+    <Sheet open={open} title={title} onClose={onClose}>
+      <p className="mb-3 text-sm text-[var(--color-text-dim)]">{intro}</p>
 
       <div className="grid gap-3">
         <Field label="Co to było">

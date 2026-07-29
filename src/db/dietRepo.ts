@@ -1,5 +1,12 @@
 import type { IsoDate, Macros, MealSlot, PlannedMeal, Profile, Uuid } from '@/domain/types'
-import { findSubstitutes, solveDay, solveWeek, type DietDay } from '@/domain/diet/solver'
+import {
+  findSubstitutes,
+  MEAL_SLOTS,
+  solveDay,
+  solveWeek,
+  type DietDay,
+} from '@/domain/diet/solver'
+import { plannedMealTargets } from '@/domain/diet/sweetSnack'
 import type { ScaledMeal } from '@/domain/diet/scaling'
 import { diffDays, startOfWeek } from '@/domain/dates'
 import { DIET_CATALOG } from '@/lib/catalog'
@@ -9,8 +16,12 @@ import { alive, db, newId, stamp } from './db'
  * Repozytorium jadłospisu.
  *
  * Solver dostaje cele makro z zewnątrz (z `nutritionTargets`), bo zależą od
- * bieżącego trendu masy i adaptacyjnego TDEE — czyli od danych, których
- * warstwa diety nie powinna znać.
+ * profilu — czyli od danych, których warstwa diety nie powinna znać.
+ *
+ * Rezerwa na słodką przekąskę jest odejmowana TUTAJ, w jednym miejscu.
+ * Wywołujący podają pełny cel dzienny i nie muszą o rezerwie pamiętać — gdyby
+ * każdy odejmował ją sam, pierwszy zapomniany wywołujący dałby jadłospis
+ * o 100 kcal za duży i nikt by tego nie zauważył.
  */
 
 export interface GenerateWeekResult {
@@ -20,9 +31,9 @@ export interface GenerateWeekResult {
   failedDates: IsoDate[]
 }
 
-function solverInput(profile: Profile, targets: Macros, seed: string) {
+function solverInput(profile: Profile, dailyTargets: Macros, seed: string) {
   return {
-    targets,
+    targets: plannedMealTargets(dailyTargets),
     mealSplit: profile.mealSplit,
     restrictions: profile.diet,
     catalog: DIET_CATALOG,
@@ -144,13 +155,11 @@ export const dietRepo = {
     const meals = await dietRepo.mealsOnDate(date)
     if (meals.length === 0) return []
 
-    const day = plannedMealsToDietDay(meals, targets)
-    return findSubstitutes(
-      solverInput(profile, targets, `${profile.id}|${date}|sub`),
-      day,
-      slot,
-      limit,
-    )
+    const input = solverInput(profile, targets, `${profile.id}|${date}|sub`)
+    // Dzień do wyceny musi być liczony względem TEGO SAMEGO celu, z którego
+    // powstał jadłospis — czyli pomniejszonego o rezerwę na przekąskę.
+    const day = plannedMealsToDietDay(meals, input.targets)
+    return findSubstitutes(input, day, slot, limit)
   },
 
   async replaceMeal(mealId: Uuid, replacement: ScaledMeal): Promise<PlannedMeal | undefined> {
@@ -216,19 +225,27 @@ export const dietRepo = {
   },
 }
 
-export const MEAL_SLOT_ORDER: readonly MealSlot[] = ['breakfast', 'lunch', 'snack', 'dinner']
+/**
+ * Kolejność posiłków na ekranie — z przekąską, w rytmie dnia.
+ *
+ * Różni się od `MEAL_SLOTS` w solverze i to jest zamierzone: solver układa
+ * trzy posiłki, ekran pokazuje cztery pozycje, bo słodka przekąska jest
+ * miejscem do wpisania ręcznie, nie propozycją.
+ */
+export const MEAL_SLOT_ORDER: readonly MealSlot[] = ['lunch', 'afternoon', 'snack', 'dinner']
 
 /**
  * Zapisane posiłki → struktura, jakiej oczekuje `findSubstitutes`.
  *
- * Solver potrzebuje kompletnego dnia w kolejności slotów, żeby policzyć koszt
- * po podmianie. Braki uzupełniamy pustym posiłkiem — inaczej indeksowanie
- * slotów rozjechałoby się przy niepełnym dniu.
+ * Solver potrzebuje kompletnego dnia w kolejności SWOICH slotów, żeby policzyć
+ * koszt po podmianie. Braki uzupełniamy pustym posiłkiem — inaczej indeksowanie
+ * slotów rozjechałoby się przy niepełnym dniu. Słodkiej przekąski tu nie ma:
+ * solver jej nie zna, a dodanie jej przesunęłoby indeksy.
  */
 export function plannedMealsToDietDay(meals: readonly PlannedMeal[], targets: Macros): DietDay {
   const bySlot = new Map(meals.map((m) => [m.slot, m]))
 
-  const scaled: ScaledMeal[] = MEAL_SLOT_ORDER.map((slot) => {
+  const scaled: ScaledMeal[] = MEAL_SLOTS.map((slot) => {
     const meal = bySlot.get(slot)
     if (!meal) {
       return {

@@ -14,12 +14,15 @@ import {
   PREP_STYLE_LABELS,
   WEEKDAY_LABELS,
 } from '@/lib/labels'
+import { SWEET_SNACK } from '@/domain/diet/sweetSnack'
+import { todayIso } from '@/domain/dates'
 import { formatDistance, formatPace, pl } from '@/lib/format'
 import { Badge, Button, Callout, Card, SectionTitle, Spinner, Stat } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { useTargets } from '../shared/useTargets'
 import { ProfileEditSheet, type ResyncResult } from './ProfileEditSheet'
 import { ResetCard } from './ResetCard'
+import { WeeklyCheckInCard } from '../today/WeeklyCheckInCard'
 
 export function ProfileScreen({ profile }: { profile: Profile }) {
   const [editing, setEditing] = useState(false)
@@ -128,6 +131,11 @@ export function ProfileScreen({ profile }: { profile: Profile }) {
         </Callout>
       )}
 
+      {/* Droga awaryjna do pomiarów: ekran „Dziś" pyta o nie tylko w sobotę,
+          więc bez tego jedno przeoczenie kosztowałoby tygodniową dziurę
+          w historii, której nie da się odtworzyć. */}
+      <WeeklyCheckInCard today={todayIso()} variant="profile" />
+
       {/* Postępy nie mają zakładki w dolnym pasku — wchodzi się tu. */}
       <Card>
         <SectionTitle hint="Wykresy masy z trendem, objętości treningowej, kalorii i dystansów. Wszystko liczone z tego, co zalogowałaś.">
@@ -197,17 +205,14 @@ export function ProfileScreen({ profile }: { profile: Profile }) {
           <Row label="Gotowanie" value={PREP_STYLE_LABELS[profile.cooking.prepStyle]} />
           <Row label="Czas na gotowanie" value={`do ${profile.cooking.weekdayMinutes} min`} />
           <Row
-            label="Rozkład posiłków"
-            value={
-              [
-                profile.mealSplit.breakfast,
-                profile.mealSplit.lunch,
-                profile.mealSplit.snack,
-                profile.mealSplit.dinner,
-              ]
-                .map((share) => `${Math.round(share * 100)}%`)
-                .join(' / ')
-            }
+            label="Obiad / po pracy / kolacja"
+            value={[profile.mealSplit.lunch, profile.mealSplit.afternoon, profile.mealSplit.dinner]
+              .map((share) => `${Math.round(share * 100)}%`)
+              .join(' / ')}
+          />
+          <Row
+            label="Słodka przekąska"
+            value={`${SWEET_SNACK.kcal} kcal odłożone z celu`}
           />
         </dl>
         {profile.diet.allergens.length > 0 && (

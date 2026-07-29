@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { Profile, SessionLog } from '@/domain/types'
-import { planRepo } from '@/db/planRepo'
+import { planRepo, type DeleteWeekSummary } from '@/db/planRepo'
 import { sessionLogRepo } from '@/db/repositories'
 import { planWeekRanges } from '@/domain/training/planGenerator'
 import { todayIso } from '@/domain/dates'
 import { formatDateLong, formatDayMonth, formatWeekRange, weeksLabel } from '@/lib/format'
-import { Badge, Callout, Spinner } from '@/components/ui'
+import { Badge, Button, Callout, Card, SectionTitle, Spinner } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { PlanRenewalCard, PlanSetupCard } from '../shared/GenerateCards'
 import { SessionCard } from './SessionCard'
@@ -143,6 +143,19 @@ export function PlanScreen({ profile }: { profile: Profile }) {
         ))}
       </div>
 
+      {/* Karta zostaje w drzewie także wtedy, gdy tydzień jest już pusty —
+          inaczej po usunięciu znikałaby razem z sesjami i użytkowniczka nie
+          dostałaby żadnego potwierdzenia, że cokolwiek się stało. */}
+      {activeRange && (
+        <DeleteWeekCard
+          planId={plan.id}
+          weekIndex={activeWeek}
+          label={formatWeekRange(activeRange.start, activeRange.end)}
+          dayCount={data.sessions.length}
+          trainingCount={data.sessions.filter((s) => s.type !== 'rest').length}
+        />
+      )}
+
       <ExtraSessionSheet
         date={extraDate}
         plannedSession={data.sessions.find((s) => s.date === extraDate && s.type !== 'rest')}
@@ -153,5 +166,92 @@ export function PlanScreen({ profile }: { profile: Profile }) {
           w trakcie — oba przypadki przenoszą ciężary i pozycję w cyklu. */}
       {data.timeline && <PlanRenewalCard profile={profile} timeline={data.timeline} />}
     </Screen>
+  )
+}
+
+/**
+ * Usunięcie planu na wybrany tydzień.
+ *
+ * Po co: tydzień wyjazdu albo choroby nie jest tygodniem treningu, a sesje,
+ * których nikt nie zrobi, psują statystykę realizacji — wyglądałyby na
+ * pominięte, choć nigdy nie miały się odbyć.
+ *
+ * Dwa kroki potwierdzenia, jak przy czyszczeniu danych: kasowanie tygodnia
+ * jednym kliknięciem obok przełącznika tygodni byłoby zaproszeniem do pomyłki.
+ * Sesje już zalogowane zostają — trening, który się odbył, nie przestaje być
+ * faktem tylko dlatego, że reszta tygodnia wypada.
+ */
+function DeleteWeekCard({
+  planId,
+  weekIndex,
+  label,
+  dayCount,
+  trainingCount,
+}: {
+  planId: string
+  weekIndex: number
+  label: string
+  /** Wszystkie dni tygodnia w planie, także wolne. Zero = tydzień już usunięty. */
+  dayCount: number
+  trainingCount: number
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<DeleteWeekSummary | null>(null)
+
+  async function remove() {
+    setBusy(true)
+    try {
+      setResult(await planRepo.deleteWeek(planId, weekIndex))
+      setConfirming(false)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (dayCount === 0) {
+    return (
+      <Callout title={`Tydzień ${weekIndex + 1} bez planu`}>
+        {result
+          ? `Usunięto ${result.removed} zaplanowanych dni${
+              result.keptLogged > 0
+                ? `, ${result.keptLogged} zostawiono z zalogowanymi treningami`
+                : ''
+            }. `
+          : 'Ten tydzień nie ma zaplanowanych sesji. '}
+        Kolejne dwa tygodnie wygenerujesz przyciskiem poniżej.
+      </Callout>
+    )
+  }
+
+  return (
+    <Card>
+      <SectionTitle
+        hint={`Zostaną usunięte zaplanowane sesje z ${label} (${trainingCount} treningów, ${dayCount} dni w kalendarzu). Zalogowane treningi i historia zostają nietknięte.`}
+      >
+        Nie trenuję w tym tygodniu
+      </SectionTitle>
+
+      {confirming ? (
+        <div className="grid gap-2">
+          <Callout tone="warn" title="Usunąć plan na ten tydzień?">
+            Sesje znikną z kalendarza. Nie da się ich przywrócić inaczej niż generując
+            plan od nowa.
+          </Callout>
+          <div className="flex gap-2">
+            <Button variant="danger" onClick={remove} disabled={busy} className="flex-1">
+              {busy ? 'Usuwanie…' : 'Tak, usuń ten tydzień'}
+            </Button>
+            <Button variant="ghost" onClick={() => setConfirming(false)}>
+              Anuluj
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button variant="ghost" onClick={() => setConfirming(true)} className="w-full">
+          Usuń plan na tydzień {weekIndex + 1}
+        </Button>
+      )}
+    </Card>
   )
 }

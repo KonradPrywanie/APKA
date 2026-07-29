@@ -54,7 +54,12 @@ import {
 } from '@/components/ui'
 
 /** Domyślny rozkład kalorii na posiłki. Konfigurowalny później w ustawieniach. */
-const DEFAULT_MEAL_SPLIT = { breakfast: 0.25, lunch: 0.35, snack: 0.15, dinner: 0.25 }
+/**
+ * Trzy posiłki: obiad, posiłek po pracy, kolacja. Bez śniadania — nie jest
+ * jedzone, a planowanie go produkowało czwartą część jadłospisu do wyrzucenia.
+ * Słodka przekąska ma odłożony budżet POZA tym rozkładem (`SWEET_SNACK`).
+ */
+const DEFAULT_MEAL_SPLIT = { lunch: 0.4, afternoon: 0.25, dinner: 0.35 }
 
 interface Draft {
   name: string

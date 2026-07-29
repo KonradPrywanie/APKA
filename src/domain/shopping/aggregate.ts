@@ -1,5 +1,5 @@
 import type { IsoDate, MealIngredient, Product, ShoppingItem } from '../types'
-import { fromGrams, packsNeeded } from './units'
+import { fromGrams } from './units'
 
 /**
  * Minimalny kształt wejścia — sama lista składników.
@@ -72,14 +72,14 @@ export function buildShoppingList(input: BuildShoppingListInput): ShoppingListDr
     if (!product) continue
 
     const display = fromGrams(totalG, product)
-    const packs = packsNeeded(totalG, product)
 
+    // Ilość potrzebna, bez zaokrąglania do opakowań handlowych — patrz
+    // uzasadnienie przy `ShoppingItem`.
     const item: ShoppingItem = {
       productId,
       totalG: Math.round(totalG),
       displayQty: display.quantity,
       displayUnit: display.unit,
-      ...(packs === null ? {} : { packs }),
       category: product.shoppingCategory,
       checked: false,
     }

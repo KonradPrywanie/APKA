@@ -18,7 +18,7 @@ import {
 
 const CATALOG: DietCatalog = { recipes: RECIPES, products: PRODUCTS_BY_ID }
 
-const SPLIT: MealSplit = { breakfast: 0.25, lunch: 0.35, snack: 0.15, dinner: 0.25 }
+const SPLIT: MealSplit = { lunch: 0.4, afternoon: 0.25, dinner: 0.35 }
 
 function restrictions(patch: Partial<DietRestrictions> = {}): DietRestrictions {
   return {
@@ -138,8 +138,10 @@ describe('BRAMKA: porcje są realne', () => {
     }
   })
 
-  it('generuje dokładnie cztery posiłki w kolejności slotów', () => {
-    expect(day.meals).toHaveLength(4)
+  it('generuje dokładnie trzy posiłki w kolejności slotów', () => {
+    // Trzy, nie cztery: słodka przekąska ma odłożony budżet i jest wpisywana
+    // ręcznie, więc solver jej nie układa.
+    expect(day.meals).toHaveLength(3)
     expect(day.meals.map((m) => m.slot)).toEqual([...MEAL_SLOTS])
   })
 
@@ -333,7 +335,9 @@ describe('findSubstitutes', () => {
   })
 
   it('najlepszy zamiennik utrzymuje dzień w tolerancji kalorycznej', () => {
-    const subs = findSubstitutes(args, day, 'snack')
+    // Kolacja to trzeci slot solvera — słodka przekąska nie ma zamienników,
+    // bo solver jej nie układa.
+    const subs = findSubstitutes(args, day, 'dinner')
     const best = subs[0]
     expect(best).toBeDefined()
 
@@ -349,7 +353,7 @@ describe('findSubstitutes', () => {
       restrictions: restrictions({ allergens: ['lactose'] }),
     })
     const base = solveDay(restricted) as DietDay
-    const subs = findSubstitutes(restricted, base, 'breakfast', 10)
+    const subs = findSubstitutes(restricted, base, 'afternoon', 10)
     for (const sub of subs) {
       for (const ing of sub.ingredients) {
         expect(productOf(ing.productId).allergens).not.toContain('lactose')
