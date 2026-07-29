@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { SessionType } from '@/domain/types'
 import { sessionLogRepo } from '@/db/repositories'
-import { Button, Callout, Card, Field, NumberInput, SectionTitle, Sheet } from '@/components/ui'
+import { formatDateLong } from '@/lib/format'
+import { Button, Callout, Field, NumberInput, Sheet } from '@/components/ui'
 
 /**
  * Trening poza planem.
@@ -10,6 +11,9 @@ import { Button, Callout, Card, Field, NumberInput, SectionTitle, Sheet } from '
  * w dniu odpoczynku (albo drugi w ciągu dnia) nie miał gdzie się zapisać, więc
  * nie liczył się do objętości, dystansów ani realizacji planu. Model to
  * przewidywał od początku: `sessionLogs.plannedSessionId` może być `null`.
+ *
+ * Panel jest wołany z konkretnego DNIA w zakładce Plan, nie tylko z „Dziś" —
+ * dzięki temu da się dopisać wczorajszy trening, o którym się zapomniało.
  */
 const TYPE_OPTIONS: { value: Exclude<SessionType, 'rest'>; label: string }[] = [
   { value: 'strength', label: 'Siłowy' },
@@ -17,55 +21,13 @@ const TYPE_OPTIONS: { value: Exclude<SessionType, 'rest'>; label: string }[] = [
   { value: 'swim', label: 'Pływanie' },
 ]
 
-export function ExtraSessionCard({ date, isRestDay }: { date: string; isRestDay: boolean }) {
-  const [open, setOpen] = useState(false)
-  const [saved, setSaved] = useState(false)
-
-  return (
-    <>
-      {isRestDay ? (
-        <Card>
-          <SectionTitle hint="Dzień odpoczynku jest częścią planu, ale jeśli i tak trenowałaś — zapisz to. Wliczy się do statystyk i do wyliczenia realnego wydatku.">
-            Trenowałaś dziś dodatkowo?
-          </SectionTitle>
-          <Button variant="ghost" onClick={() => setOpen(true)} className="w-full">
-            + Dopisz trening poza planem
-          </Button>
-          {saved && (
-            <div className="mt-3">
-              <Callout tone="info">Zapisano. Trening liczy się do statystyk.</Callout>
-            </div>
-          )}
-        </Card>
-      ) : (
-        <Button variant="ghost" onClick={() => setOpen(true)} className="w-full">
-          + Dopisz trening poza planem
-        </Button>
-      )}
-
-      <ExtraSessionSheet
-        open={open}
-        date={date}
-        onClose={() => setOpen(false)}
-        onSaved={() => {
-          setSaved(true)
-          setTimeout(() => setSaved(false), 4000)
-        }}
-      />
-    </>
-  )
-}
-
-function ExtraSessionSheet({
-  open,
+export function ExtraSessionSheet({
   date,
   onClose,
-  onSaved,
 }: {
-  open: boolean
-  date: string
+  /** Null zamyka panel. */
+  date: string | null
   onClose: () => void
-  onSaved: () => void
 }) {
   const [type, setType] = useState<Exclude<SessionType, 'rest'>>('strength')
   const [durationMin, setDurationMin] = useState<number | null>(null)
@@ -77,8 +39,16 @@ function ExtraSessionSheet({
   const isCardio = type === 'run' || type === 'swim'
   const valid = isCardio ? distanceM !== null && distanceM > 0 : durationMin !== null
 
+  function reset() {
+    setType('strength')
+    setDurationMin(null)
+    setDistanceM(null)
+    setAvgHr(null)
+    setRpe(null)
+  }
+
   async function save() {
-    if (!valid) return
+    if (!valid || !date) return
     setBusy(true)
     try {
       const base = {
@@ -103,11 +73,7 @@ function ExtraSessionSheet({
         await sessionLogRepo.record(base)
       }
 
-      setDurationMin(null)
-      setDistanceM(null)
-      setAvgHr(null)
-      setRpe(null)
-      onSaved()
+      reset()
       onClose()
     } finally {
       setBusy(false)
@@ -115,7 +81,11 @@ function ExtraSessionSheet({
   }
 
   return (
-    <Sheet open={open} title="Trening poza planem" onClose={onClose}>
+    <Sheet
+      open={date !== null}
+      title={date ? `Trening poza planem — ${formatDateLong(date)}` : ''}
+      onClose={onClose}
+    >
       <div className="grid gap-3">
         <Field label="Co to było">
           <div className="grid grid-cols-3 gap-2">

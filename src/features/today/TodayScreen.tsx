@@ -20,7 +20,6 @@ import { Screen, ScreenHeader } from '@/app/AppShell'
 import { useTargets } from '../shared/useTargets'
 import { PlanRenewalCard, PlanSetupCard } from '../shared/GenerateCards'
 import { SessionCard } from '../training/SessionCard'
-import { ExtraSessionCard } from '../training/ExtraSessionCard'
 import { DietDayPanel } from '../diet/DietDayPanel'
 
 export function TodayScreen({ profile }: { profile: Profile }) {
@@ -73,9 +72,9 @@ export function TodayScreen({ profile }: { profile: Profile }) {
             </Callout>
           )}
 
-          {/* Dzień odpoczynku dostaje własną kartę z zaproszeniem, dni
-              treningowe tylko dyskretny przycisk. */}
-          <ExtraSessionCard date={today} isRestDay={!hasTrainingToday} />
+          {/* Dopisywanie treningu poza planem żyje w zakładce Plan, pod
+              konkretnym dniem — tam da się też uzupełnić wczorajszy trening,
+              czego ekran „Dziś" z natury nie potrafi. */}
 
           {training.timeline?.isFinalWeek && (
             <PlanRenewalCard profile={profile} timeline={training.timeline} />

@@ -14,7 +14,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { Profile } from '@/domain/types'
 import { macros } from '@/domain/calc/macros'
-import { addDays, isoWeekday, startOfIsoWeek, todayIso } from '@/domain/dates'
+import { addDays, startOfIsoWeek, todayIso } from '@/domain/dates'
 import { sessionTitle } from '@/lib/format'
 import { db } from '@/db/db'
 import { profileRepo, sessionLogRepo, weightRepo } from '@/db/repositories'
@@ -151,42 +151,13 @@ describe('ekran Dziś', () => {
     expect(await screen.findByText('Plan kończy się w tym tygodniu')).toBeDefined()
   })
 
-  it('w dzień odpoczynku zaprasza do dopisania treningu poza planem', async () => {
-    const profile = await seedProfile()
-    // Tylko dwa dni treningowe, żeby dzisiejszy dzień był wolny.
-    const restDays = ([1, 2, 3, 4, 5, 6, 7] as const).filter(
-      (day) => day !== isoWeekday(todayIso()),
-    )
-    await profileRepo.patch({ availableDays: [restDays[0]!, restDays[1]!] })
-    const updated = (await profileRepo.get()) as typeof profile
-    await planRepo.generateAndSave(updated, todayIso(), { weeks: 4 })
-
-    renderAt('/')
-
-    expect(await screen.findByText('Trenowałaś dziś dodatkowo?')).toBeDefined()
-    expect(screen.getByText('+ Dopisz trening poza planem')).toBeDefined()
-  })
-
-  it('KRYTYCZNE: dopisany trening poza planem trafia do logu', async () => {
+  it('nie ma tu dopisywania treningu — to żyje w zakładce Plan', async () => {
     const profile = await seedProfile()
     await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
 
     renderAt('/')
     await screen.findByText('Cześć, Konrad')
-    fireEvent.click(screen.getByText('+ Dopisz trening poza planem'))
-
-    expect(await screen.findByText('Trening poza planem')).toBeDefined()
-    // Domyślnie siłowy — wystarczy podać czas.
-    const durationInput = screen.getAllByRole('spinbutton')[0] as HTMLElement
-    fireEvent.change(durationInput, { target: { value: '45' } })
-    fireEvent.click(screen.getByText('Zapisz trening'))
-
-    await waitFor(async () => {
-      const logs = await sessionLogRepo.byDate(todayIso())
-      const extra = logs.filter((log) => log.plannedSessionId === null)
-      expect(extra).toHaveLength(1)
-      expect(extra[0]?.status).toBe('done')
-    })
+    expect(screen.queryByText('+ Dopisz trening poza planem')).toBeNull()
   })
 
   it('pokazuje posiłki i pozostałe kalorie, gdy jadłospis istnieje', async () => {
@@ -237,6 +208,67 @@ describe('ekran Plan', () => {
     expect(await screen.findByText(/Wersja 1 · 12 tygodni/)).toBeDefined()
     // Przyciski tygodni 1–12.
     expect(screen.getByRole('button', { name: '12' })).toBeDefined()
+  })
+
+  it('każdy dzień ma przycisk dopisania treningu poza planem', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    // Pierwszy tygodień planu jest częściowy, gdy start wypada w środku
+    // tygodnia — liczbę dni bierzemy z danych, nie zakładamy siedmiu.
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+
+    renderAt('/plan')
+    await screen.findByText(/Wersja 1 · 4 tygodni/)
+
+    // Każdy dzień własny przycisk, także dni odpoczynku.
+    expect(screen.getAllByText('+ Dopisz trening poza planem')).toHaveLength(week0.length)
+    expect(week0.length).toBeGreaterThan(0)
+  })
+
+  it('KRYTYCZNE: dopisany trening trafia do logu z datą wskazanego dnia', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+    const thirdDay = week0[2]
+
+    renderAt('/plan')
+    await screen.findByText(/Wersja 1 · 4 tygodni/)
+
+    // Trzeci dzień tygodnia, nie „dziś" — o to chodzi w przeniesieniu tutaj.
+    fireEvent.click(screen.getAllByText('+ Dopisz trening poza planem')[2] as HTMLElement)
+    expect(await screen.findByText(/Trening poza planem —/)).toBeDefined()
+
+    const durationInput = screen.getAllByRole('spinbutton')[0] as HTMLElement
+    fireEvent.change(durationInput, { target: { value: '45' } })
+    fireEvent.click(screen.getByText('Zapisz trening'))
+
+    await waitFor(async () => {
+      const logs = await sessionLogRepo.byDate(thirdDay!.date)
+      const extra = logs.filter((log) => log.plannedSessionId === null)
+      expect(extra).toHaveLength(1)
+      expect(extra[0]?.durationMin).toBe(45)
+    })
+  })
+
+  it('dopisany trening pokazuje się pod swoim dniem', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+
+    await sessionLogRepo.record({
+      plannedSessionId: null,
+      date: week0[0]!.date,
+      type: 'swim',
+      status: 'done',
+      durationMin: 30,
+    })
+
+    renderAt('/plan')
+    await screen.findByText(/Wersja 1 · 4 tygodni/)
+
+    // Bez tego dopisanie treningu wyglądałoby jak awaria — zapisujesz i nic.
+    expect(screen.getByText('poza planem')).toBeDefined()
+    expect(screen.getByText('Pływanie')).toBeDefined()
   })
 })
 

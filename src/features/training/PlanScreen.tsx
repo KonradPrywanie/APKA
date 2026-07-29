@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import type { Profile } from '@/domain/types'
+import type { Profile, SessionLog } from '@/domain/types'
 import { planRepo } from '@/db/planRepo'
 import { sessionLogRepo } from '@/db/repositories'
 import { todayIso } from '@/domain/dates'
@@ -8,6 +8,7 @@ import { Badge, Callout, Spinner } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { PlanRenewalCard, PlanSetupCard } from '../shared/GenerateCards'
 import { SessionCard } from './SessionCard'
+import { ExtraSessionSheet } from './ExtraSessionSheet'
 
 const PHASE_LABELS = {
   accumulation: 'akumulacja',
@@ -17,6 +18,7 @@ const PHASE_LABELS = {
 
 export function PlanScreen({ profile }: { profile: Profile }) {
   const [weekIndex, setWeekIndex] = useState<number | null>(null)
+  const [extraDate, setExtraDate] = useState<string | null>(null)
 
   const data = useLiveQuery(async () => {
     const plan = await planRepo.active()
@@ -50,6 +52,21 @@ export function PlanScreen({ profile }: { profile: Profile }) {
   const logByPlanned = new Map(
     data.logs.filter((l) => l.plannedSessionId).map((l) => [l.plannedSessionId as string, l]),
   )
+
+  /**
+   * Treningi dopisane poza planem, pogrupowane po dniu.
+   *
+   * Bez pokazania ich na ekranie dopisanie treningu wyglądałoby jak awaria:
+   * użytkowniczka zapisuje sesję i nic się nie pojawia, bo karty pokazują
+   * wyłącznie logi powiązane z sesją zaplanowaną (`plannedSessionId`).
+   */
+  const extraByDate = new Map<string, SessionLog[]>()
+  for (const log of data.logs) {
+    if (log.plannedSessionId !== null) continue
+    const bucket = extraByDate.get(log.date)
+    if (bucket) bucket.push(log)
+    else extraByDate.set(log.date, [log])
+  }
 
   return (
     <Screen>
@@ -95,10 +112,14 @@ export function PlanScreen({ profile }: { profile: Profile }) {
             key={session.id}
             session={session}
             log={logByPlanned.get(session.id)}
+            extraLogs={extraByDate.get(session.date) ?? []}
             showWeekday
+            onAddExtra={() => setExtraDate(session.date)}
           />
         ))}
       </div>
+
+      <ExtraSessionSheet date={extraDate} onClose={() => setExtraDate(null)} />
 
       {/* Ta sama karta obsługuje odnowienie po zakończeniu i regenerację
           w trakcie — oba przypadki przenoszą ciężary i pozycję w cyklu. */}
