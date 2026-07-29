@@ -1,10 +1,17 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { Profile } from '@/domain/types'
-import { addDays, diffDays, isoWeekday, startOfIsoWeek, todayIso } from '@/domain/dates'
+import {
+  addDays,
+  diffDays,
+  isoWeekday,
+  startOfWeek,
+  todayIso,
+  weekOrderIndex,
+} from '@/domain/dates'
 import { dietRepo } from '@/db/dietRepo'
 import { WEEKDAY_LABELS } from '@/lib/labels'
-import { formatDateLong } from '@/lib/format'
+import { formatDateLong, formatWeekRange } from '@/lib/format'
 import { Badge, Button, Spinner } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { useTargets } from '../shared/useTargets'
@@ -12,7 +19,7 @@ import { DietDayPanel } from './DietDayPanel'
 
 export function DietScreen({ profile }: { profile: Profile }) {
   const today = todayIso()
-  const thisWeekStart = startOfIsoWeek(today)
+  const thisWeekStart = startOfWeek(today)
 
   /**
    * Nawigacja po tygodniach.
@@ -24,7 +31,8 @@ export function DietScreen({ profile }: { profile: Profile }) {
    * między tygodniami zachowywał wybrany dzień.
    */
   const [weekOffset, setWeekOffset] = useState(0)
-  const [dayIndex, setDayIndex] = useState(() => isoWeekday(today) - 1)
+  // Pozycja dnia w tygodniu aplikacji (sobota = 0), nie numer dnia ISO.
+  const [dayIndex, setDayIndex] = useState(() => weekOrderIndex(isoWeekday(today)))
 
   const weekStart = addDays(thisWeekStart, weekOffset * 7)
   const date = addDays(weekStart, dayIndex)
@@ -57,9 +65,8 @@ export function DietScreen({ profile }: { profile: Profile }) {
           ‹
         </Button>
         <div className="flex-1 text-center">
-          <p className="text-sm">
-            {weekStart} – {addDays(weekStart, 6)}
-          </p>
+          {/* Tydzień od soboty do piątku — ten sam podział, co plan i zakupy. */}
+          <p className="text-sm">{formatWeekRange(weekStart, addDays(weekStart, 6))}</p>
           <p className="text-xs text-[var(--color-text-dim)]">
             {weeks?.current ? 'jadłospis gotowy' : 'brak jadłospisu'}
           </p>

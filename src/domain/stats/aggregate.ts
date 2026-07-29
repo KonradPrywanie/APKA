@@ -1,5 +1,13 @@
-import type { CardioLog, IsoDate, MealLog, SessionLog, SetLog } from '../types'
-import { addDays, diffDays, startOfIsoWeek } from '../dates'
+import type {
+  BodyMeasurement,
+  BodyMetric,
+  CardioLog,
+  IsoDate,
+  MealLog,
+  SessionLog,
+  SetLog,
+} from '../types'
+import { addDays, diffDays, startOfWeek } from '../dates'
 
 /**
  * Agregacje pod wykresy postępów.
@@ -63,14 +71,14 @@ export function weeklyVolume(
   }
 
   for (const log of usable.values()) {
-    bucketFor(startOfIsoWeek(log.date)).sessions.add(log.id)
+    bucketFor(startOfWeek(log.date)).sessions.add(log.id)
   }
 
   for (const set of sets) {
     if (set.deletedAt) continue
     const log = usable.get(set.sessionLogId)
     if (!log) continue
-    const bucket = bucketFor(startOfIsoWeek(log.date))
+    const bucket = bucketFor(startOfWeek(log.date))
     bucket.sets += 1
     bucket.volumeKg += (set.weightKg ?? 0) * set.reps
   }
@@ -116,7 +124,7 @@ export function weeklyDistance(
     const log = usable.get(entry.sessionLogId)
     if (!log) continue
 
-    const weekStart = startOfIsoWeek(log.date)
+    const weekStart = startOfWeek(log.date)
     const bucket = buckets.get(weekStart) ?? { runM: 0, swimM: 0, walkM: 0 }
     if (log.type === 'swim') bucket.swimM += entry.distanceM
     else if (log.type === 'walk') bucket.walkM += entry.distanceM
@@ -169,6 +177,63 @@ export function dailyKcal(logs: readonly MealLog[]): DailyKcalPoint[] {
       total: Math.round(bucket.fromPlan + bucket.manual),
     }))
     .sort((a, b) => a.date.localeCompare(b.date))
+}
+
+// ───────────────────────────────────────────────── Obwody ciała
+
+export interface BodyMetricPoint {
+  date: IsoDate
+  valueCm: number
+}
+
+export interface BodyMetricSeries {
+  metric: BodyMetric
+  points: BodyMetricPoint[]
+  first: number | null
+  last: number | null
+  /** Zmiana od pierwszego do ostatniego pomiaru w zakresie. */
+  changeCm: number | null
+}
+
+/**
+ * Jedna miara jako seria czasowa.
+ *
+ * Dni bez pomiaru są POMIJANE, nie zerowane — tak samo jak w kaloriach:
+ * „nie mierzyłam" to nie „mam zero centymetrów w pasie". Pomiary są tygodniowe,
+ * więc dziur jest z definicji więcej niż wartości i wypełnianie ich czymkolwiek
+ * dawałoby wykres opowiadający o interpolacji, nie o ciele.
+ */
+export function bodyMetricSeries(
+  measurements: readonly BodyMeasurement[],
+  metric: BodyMetric,
+): BodyMetricSeries {
+  const points = measurements
+    .filter((row) => !row.deletedAt)
+    .map((row) => ({ date: row.date, value: row[metric] }))
+    .filter((row): row is { date: IsoDate; value: number } => typeof row.value === 'number')
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((row) => ({ date: row.date, valueCm: row.value }))
+
+  const first = points[0]?.valueCm ?? null
+  const last = points.at(-1)?.valueCm ?? null
+
+  return {
+    metric,
+    points,
+    first,
+    last,
+    changeCm: first !== null && last !== null ? Math.round((last - first) * 10) / 10 : null,
+  }
+}
+
+/** Które miary mają w zakresie choć jeden pomiar — do doboru zakładek wykresu. */
+export function measuredMetrics(
+  measurements: readonly BodyMeasurement[],
+  metrics: readonly BodyMetric[],
+): BodyMetric[] {
+  return metrics.filter((metric) =>
+    measurements.some((row) => !row.deletedAt && typeof row[metric] === 'number'),
+  )
 }
 
 // ────────────────────────────────────────────── Realizacja planu

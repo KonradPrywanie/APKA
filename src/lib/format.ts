@@ -98,12 +98,37 @@ export function signed(value: number, decimals = 1): string {
 
 /** `2026-08-05` → `środa, 5 sierpnia`. */
 export function formatDateLong(isoDate: string): string {
+  return formatIso(isoDate, { weekday: 'long', day: 'numeric', month: 'long' })
+}
+
+/** `2026-08-05` → `5 sie`. Krótko, bo trafia na przyciski przełącznika tygodni. */
+export function formatDayMonth(isoDate: string): string {
+  return formatIso(isoDate, { day: 'numeric', month: 'short' }).replace(/\.$/, '')
+}
+
+/**
+ * Zakres tygodnia: `1 sie – 7 sie`.
+ *
+ * Numer tygodnia sam nie mówi, o który odcinek kalendarza chodzi, a tydzień tej
+ * aplikacji zaczyna się w sobotę — czyli nie tam, gdzie odruchowo zakłada
+ * większość kalendarzy. Dlatego zakres pokazujemy wprost, wszędzie tak samo:
+ * w planie, w jadłospisie i na liście zakupów.
+ */
+export function formatWeekRange(weekStartIso: string, weekEndIso: string): string {
+  return `${formatDayMonth(weekStartIso)} – ${formatDayMonth(weekEndIso)}`
+}
+
+/** Odmiana po liczebniku: 1 tydzień, 2–4 tygodnie, 5+ tygodni. */
+export function weeksLabel(weeks: number): string {
+  if (weeks === 1) return '1 tydzień'
+  const rest = weeks % 10
+  const teens = weeks % 100
+  const plural = rest >= 2 && rest <= 4 && !(teens >= 12 && teens <= 14)
+  return `${weeks} ${plural ? 'tygodnie' : 'tygodni'}`
+}
+
+function formatIso(isoDate: string, options: Intl.DateTimeFormatOptions): string {
   const [year, month, day] = isoDate.split('-').map(Number)
   const date = new Date(Date.UTC(year ?? 2000, (month ?? 1) - 1, day ?? 1, 12))
-  return new Intl.DateTimeFormat('pl-PL', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    timeZone: 'UTC',
-  }).format(date)
+  return new Intl.DateTimeFormat('pl-PL', { ...options, timeZone: 'UTC' }).format(date)
 }

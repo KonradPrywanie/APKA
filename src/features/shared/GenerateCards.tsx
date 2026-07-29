@@ -1,10 +1,17 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import type { Macros, Profile } from '@/domain/types'
-import type { PlanTimeline } from '@/domain/training/planGenerator'
-import { startOfIsoWeek, todayIso } from '@/domain/dates'
+import { DEFAULT_PLAN_WEEKS, type PlanTimeline } from '@/domain/training/planGenerator'
+import {
+  missingPlanInputs,
+  PLAN_INPUT_GAP_LABELS,
+  type PlanInputGap,
+} from '@/domain/training/planInputs'
+import { startOfWeek, todayIso } from '@/domain/dates'
 import { planRepo, type GeneratedPlanResult } from '@/db/planRepo'
 import { dietRepo } from '@/db/dietRepo'
 import { shoppingRepo } from '@/db/shoppingRepo'
+import { formatDistance, formatPace, weeksLabel } from '@/lib/format'
 import { Button, Callout, Card, SectionTitle } from '@/components/ui'
 
 /**
@@ -17,31 +24,68 @@ import { Button, Callout, Card, SectionTitle } from '@/components/ui'
 function usePlanGeneration(profile: Profile) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<GeneratedPlanResult | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
 
   async function generate() {
     setBusy(true)
+    setFailed(null)
     try {
       setResult(await planRepo.generateAndSave(profile, todayIso()))
+    } catch (cause) {
+      // Bramka danych wejściowych rzuca wyjątek — patrz `MissingPlanInputsError`.
+      setFailed(cause instanceof Error ? cause.message : 'Nie udało się wygenerować planu.')
     } finally {
       setBusy(false)
     }
   }
 
-  return { busy, result, generate }
+  return { busy, result, failed, generate }
+}
+
+/**
+ * Brak punktu wyjścia w cardio — plan się nie utworzy.
+ *
+ * Karta ZASTĘPUJE przycisk generowania, nie stoi obok niego: przycisk, który
+ * zawsze skończy się odmową, jest gorszy od jego braku. Prowadzimy prosto tam,
+ * gdzie te dane się uzupełnia.
+ */
+function MissingInputsCard({ gaps }: { gaps: PlanInputGap[] }) {
+  return (
+    <Card>
+      <SectionTitle hint="Plan bez tych liczb stanąłby na presecie dla przeciętnej początkującej — wyglądałby wiarygodnie i dotyczyłby kogoś innego.">
+        Brakuje danych do planu
+      </SectionTitle>
+      <Callout tone="warn" title="Uzupełnij w profilu">
+        <ul className="list-disc pl-4">
+          {gaps.map((gap) => (
+            <li key={gap}>{PLAN_INPUT_GAP_LABELS[gap]}</li>
+          ))}
+        </ul>
+      </Callout>
+      <div className="mt-3">
+        <Link to="/profil" className="block">
+          <Button className="w-full">Przejdź do profilu</Button>
+        </Link>
+      </div>
+    </Card>
+  )
 }
 
 export function PlanSetupCard({ profile }: { profile: Profile }) {
-  const { busy, result, generate } = usePlanGeneration(profile)
+  const { busy, result, failed, generate } = usePlanGeneration(profile)
+  const gaps = missingPlanInputs(profile)
+
+  if (gaps.length > 0) return <MissingInputsCard gaps={gaps} />
 
   return (
     <Card>
-      <SectionTitle hint="Bloki 3 + 1: trzy tygodnie narastającej objętości, czwarty to deload. Obciążenia na kolejne tygodnie policzą się z tego, co faktycznie wykonasz.">
+      <SectionTitle hint="Plan powstaje na dwa tygodnie do przodu i opiera się na tym, co już zrobiłaś: ciężary i dystanse biorą się z Twoich sesji, nie z założeń. Rytm bloków 3 + 1 (trzy tygodnie narastającej objętości, czwarty to deload) biegnie dalej przy każdym odnowieniu.">
         Brak planu treningowego
       </SectionTitle>
       <Button onClick={generate} disabled={busy} className="w-full">
-        {busy ? 'Generowanie…' : 'Wygeneruj plan na 12 tygodni'}
+        {busy ? 'Generowanie…' : `Wygeneruj plan na ${weeksLabel(DEFAULT_PLAN_WEEKS)}`}
       </Button>
-      <GenerationNotes result={result} />
+      <GenerationNotes result={result} failed={failed} />
     </Card>
   )
 }
@@ -60,8 +104,11 @@ export function PlanRenewalCard({
   profile: Profile
   timeline: PlanTimeline
 }) {
-  const { busy, result, generate } = usePlanGeneration(profile)
+  const { busy, result, failed, generate } = usePlanGeneration(profile)
+  const gaps = missingPlanInputs(profile)
   const copy = renewalCopy(timeline)
+
+  if (gaps.length > 0) return <MissingInputsCard gaps={gaps} />
 
   return (
     <Card>
@@ -76,36 +123,56 @@ export function PlanRenewalCard({
         {busy ? 'Generowanie…' : copy.action}
       </Button>
 
-      <GenerationNotes result={result} />
+      <GenerationNotes result={result} failed={failed} />
     </Card>
   )
 }
 
 /** Trzy sytuacje: plan wyczerpany, ostatni tydzień, środek planu. */
 function renewalCopy(timeline: PlanTimeline): { title: string; hint: string; action: string } {
+  const action = `Odnów plan na kolejne ${weeksLabel(DEFAULT_PLAN_WEEKS)}`
   if (timeline.isFinished) {
     return {
       title: 'Plan się zakończył',
-      hint: `Plan obejmował okres do ${timeline.lastDate}. Nowy zacznie się dziś i przeniesie ciężary, które już osiągnąłeś.`,
-      action: 'Odnów plan na kolejne 12 tygodni',
+      hint: `Plan obejmował okres do ${timeline.lastDate}. Nowy zacznie się dziś i policzy obciążenia oraz dystanse z tego, co w tym czasie zrobiłaś.`,
+      action,
     }
   }
   if (timeline.isFinalWeek) {
     return {
       title: 'Plan kończy się w tym tygodniu',
-      hint: `Ostatni dzień to ${timeline.lastDate}. Możesz odnowić plan już teraz — osiągnięte ciężary zostaną przeniesione.`,
-      action: 'Odnów plan na kolejne 12 tygodni',
+      hint: `Ostatni dzień to ${timeline.lastDate}. Możesz odnowić plan już teraz — osiągnięte ciężary i dystanse zostaną przeniesione, a rytm bloków pobiegnie dalej.`,
+      action,
     }
   }
   return {
     title: 'Nowy plan',
-    hint: 'Regeneracja archiwizuje obecny plan. Zalogowane treningi zostają nietknięte, osiągnięte ciężary i pozycja w cyklu są przenoszone.',
+    hint: 'Regeneracja archiwizuje obecny plan. Zalogowane treningi zostają nietknięte, osiągnięte ciężary, dystanse i pozycja w cyklu są przenoszone.',
     action: 'Wygeneruj plan od nowa',
   }
 }
 
-function GenerationNotes({ result }: { result: GeneratedPlanResult | null }) {
+function GenerationNotes({
+  result,
+  failed,
+}: {
+  result: GeneratedPlanResult | null
+  failed: string | null
+}) {
+  if (failed) {
+    return (
+      <div className="mt-3">
+        <Callout tone="warn" title="Plan nie został utworzony">
+          {failed}
+        </Callout>
+      </div>
+    )
+  }
   if (!result) return null
+
+  const { run, swim } = result.cardioFromLogs
+  const nothingCarried =
+    result.carriedLoadCount === 0 && !run && !swim && result.blockOffsetWeeks === 0
 
   return (
     <div className="mt-3 grid gap-2">
@@ -114,6 +181,22 @@ function GenerationNotes({ result }: { result: GeneratedPlanResult | null }) {
           {result.carriedLoadCount} ćwiczeń dostało obciążenie z Twoich ostatnich sesji.
           Kolejne tygodnie podniesie progresja z tego, co zalogujesz — plan nie zgaduje,
           o ile urośniesz.
+        </Callout>
+      )}
+      {(run || swim) && (
+        <Callout tone="info" title="Cardio policzone z odbytych sesji">
+          {run && (
+            <span className="block">
+              Bieganie: {formatDistance(run.distanceM)} w tempie {formatPace(run.paceSecPerKm)}
+              /km — z Twojej najdłuższej sesji, nie z danych z profilu.
+            </span>
+          )}
+          {swim && (
+            <span className="block">
+              Pływanie: {swim.laps} długości ({swim.laps * swim.poolLengthM} m) jako nowy punkt
+              wyjścia.
+            </span>
+          )}
         </Callout>
       )}
       {result.blockOffsetWeeks > 0 && (
@@ -127,7 +210,7 @@ function GenerationNotes({ result }: { result: GeneratedPlanResult | null }) {
           {warning}
         </Callout>
       ))}
-      {result.warnings.length === 0 && result.carriedLoadCount === 0 && (
+      {result.warnings.length === 0 && nothingCarried && (
         <Callout tone="info">Plan wygenerowany bez ostrzeżeń.</Callout>
       )}
     </div>
@@ -149,7 +232,7 @@ export function DietSetupCard({
   async function generate() {
     setBusy(true)
     try {
-      const start = startOfIsoWeek(weekStart ?? todayIso())
+      const start = startOfWeek(weekStart ?? todayIso())
       const result = await dietRepo.generateWeek(profile, start, targets)
       setFailed(result.failedDates)
       // Lista zakupów wynika z jadłospisu — budujemy ją od razu,

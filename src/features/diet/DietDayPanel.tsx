@@ -7,7 +7,7 @@ import { mealLogRepo } from '@/db/repositories'
 import { shoppingRepo } from '@/db/shoppingRepo'
 import { RECIPES_BY_ID } from '@/lib/catalog'
 import { MEAL_SLOT_LABELS } from '@/lib/labels'
-import { startOfIsoWeek } from '@/domain/dates'
+import { startOfWeek } from '@/domain/dates'
 import { pl } from '@/lib/format'
 import {
   Button,
@@ -245,7 +245,7 @@ function SubstituteSheet({
       await dietRepo.replaceMeal(currentMeal.id, replacement)
       // Lista zakupów przestała odpowiadać jadłospisowi — przebudowa
       // zachowuje odhaczone pozycje.
-      await shoppingRepo.build(startOfIsoWeek(date))
+      await shoppingRepo.build(startOfWeek(date))
       onClose()
     } finally {
       setBusy(false)

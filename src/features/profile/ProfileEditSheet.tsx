@@ -53,8 +53,14 @@ import {
  * Edycja profilu po jego utworzeniu.
  *
  * Nie edytujemy tu imienia, rocznika i płci — te się nie zmieniają, a ich
- * obecność w formularzu tylko rozprasza. Zmiana wagi startowej też nie ma
- * sensu: bieżąca masa pochodzi z pomiarów, nie z profilu.
+ * obecność w formularzu tylko rozprasza.
+ *
+ * Masa odniesienia JEST tu edytowalna i to jest zmiana względem pierwotnego
+ * założenia. Skoro codzienne ważenie nie rusza wyliczeń (patrz `useTargets`),
+ * to musi istnieć miejsce, w którym podnosi się je świadomie — inaczej po
+ * pięciu kilogramach w dół cel kaloryczny dotyczyłby osoby, której już nie ma.
+ * Jedna zmiana w kontrolowanym momencie zamiast dryfu przy każdym wejściu
+ * na wagę.
  */
 export interface ResyncResult {
   plan?: ResyncSummary | undefined
@@ -85,6 +91,19 @@ export function ProfileEditSheet({
   if (draft.availableDays.length < 2) errors.push('Wybierz co najmniej dwa dni treningowe.')
   if (!draft.heightCm || draft.heightCm < 120 || draft.heightCm > 230)
     errors.push('Podaj prawidłowy wzrost.')
+  if (!draft.startWeightKg || draft.startWeightKg < 35 || draft.startWeightKg > 300)
+    errors.push('Podaj prawidłową masę odniesienia.')
+  /**
+   * Punkt wyjścia w cardio jest WARUNKIEM zapisu, nie polem opcjonalnym.
+   *
+   * Bez tego dałoby się zaznaczyć basen, zostawić puste długości i zapisać —
+   * a wtedy plan przestaje się tworzyć (patrz `missingPlanInputs`) i wygląda to
+   * jak awaria aplikacji, nie jak brak danych. Blokujemy tu, u źródła.
+   */
+  if (draft.equipment.includes('running') && (!draft.runDistanceKm || !draft.runPaceMin))
+    errors.push('Podaj maksymalny dystans biegu i tempo — bez nich plan się nie utworzy.')
+  if (draft.equipment.includes('pool') && !draft.swimLaps)
+    errors.push('Podaj maksymalną liczbę długości basenu — bez niej plan się nie utworzy.')
 
   async function save() {
     if (errors.length > 0) return
@@ -119,6 +138,7 @@ export function ProfileEditSheet({
             : undefined,
         injuries: draft.injuries,
         heightCm: draft.heightCm as number,
+        startWeightKg: draft.startWeightKg as number,
         bodyFatPct: draft.bodyFatPct ?? undefined,
         diet: {
           style: draft.dietStyle,
@@ -257,7 +277,10 @@ export function ProfileEditSheet({
 
         {draft.equipment.includes('running') && (
           <>
-            <Field label="Ile przebiegasz bez zatrzymywania się">
+            <Field
+              label="Maksymalny dystans biegu bez zatrzymywania się"
+              hint="Wymagane. Plan startuje od tej wartości i podnosi ją z tego, co zalogujesz."
+            >
               <NumberInput
                 value={draft.runDistanceKm}
                 onChange={(runDistanceKm) => patch({ runDistanceKm })}
@@ -267,7 +290,7 @@ export function ProfileEditSheet({
                 suffix="km"
               />
             </Field>
-            <Field label="W jakim tempie" hint="Minuty i sekundy na kilometr.">
+            <Field label="W jakim tempie" hint="Wymagane. Minuty i sekundy na kilometr.">
               <div className="grid grid-cols-2 gap-2">
                 <NumberInput
                   value={draft.runPaceMin}
@@ -302,7 +325,14 @@ export function ProfileEditSheet({
                 ]}
               />
             </FieldGroup>
-            <Field label="Ile długości przepływasz bez przerwy">
+            <Field
+              label="Maksymalna liczba długości bez przerwy"
+              hint={
+                draft.swimLaps
+                  ? `Wymagane. To ${draft.swimLaps * draft.swimPoolLengthM} m ciągiem.`
+                  : 'Wymagane — bez tego plan się nie utworzy.'
+              }
+            >
               <NumberInput
                 value={draft.swimLaps}
                 onChange={(swimLaps) => patch({ swimLaps })}
@@ -329,6 +359,20 @@ export function ProfileEditSheet({
             options={optionsFrom(INJURY_LABELS)}
           />
         </FieldGroup>
+
+        <Field
+          label="Masa odniesienia"
+          hint="Od tej wartości liczą się kalorie i makro. Codzienne ważenie jej NIE zmienia — podnieś ją albo obniż, gdy trend przesunie się na tyle, że warto przeliczyć jadłospis."
+        >
+          <NumberInput
+            value={draft.startWeightKg}
+            onChange={(startWeightKg) => patch({ startWeightKg })}
+            min={35}
+            max={300}
+            step={0.1}
+            suffix="kg"
+          />
+        </Field>
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Wzrost">
@@ -454,6 +498,7 @@ function toDraft(profile: Profile) {
     swimStroke: profile.swimBaseline?.stroke ?? ('any' as SwimStroke),
     injuries: [...profile.injuries],
     heightCm: profile.heightCm as number | null,
+    startWeightKg: profile.startWeightKg as number | null,
     bodyFatPct: profile.bodyFatPct ?? null,
     dietStyle: profile.diet.style,
     allergens: [...profile.diet.allergens],
@@ -474,7 +519,15 @@ function affectsPlan(profile: Profile, draft: Draft): boolean {
     (profile.eventDate ?? '') !== draft.eventDate ||
     !sameSet(profile.equipment, draft.equipment) ||
     !sameSet(profile.injuries, draft.injuries) ||
-    !sameSet(profile.availableDays.map(String), draft.availableDays.map(String))
+    !sameSet(profile.availableDays.map(String), draft.availableDays.map(String)) ||
+    // Punkt wyjścia w cardio przelicza dystanse i tempo w niewykonanych sesjach.
+    (profile.runBaseline?.distanceM ?? null) !==
+      (draft.runDistanceKm === null ? null : Math.round(draft.runDistanceKm * 1000)) ||
+    (profile.runBaseline?.paceSecPerKm ?? null) !==
+      (draft.runPaceMin === null ? null : draft.runPaceMin * 60 + (draft.runPaceSec ?? 0)) ||
+    (profile.swimBaseline?.laps ?? null) !== draft.swimLaps ||
+    (profile.swimBaseline?.poolLengthM ?? 25) !== draft.swimPoolLengthM ||
+    (profile.swimBaseline?.stroke ?? 'any') !== draft.swimStroke
   )
 }
 
@@ -484,6 +537,8 @@ function affectsDiet(profile: Profile, draft: Draft): boolean {
     profile.goal !== draft.goal ||
     profile.activityLevel !== draft.activityLevel ||
     profile.heightCm !== draft.heightCm ||
+    // Masa odniesienia zmienia cel kaloryczny, a więc i gramatury.
+    profile.startWeightKg !== draft.startWeightKg ||
     (profile.bodyFatPct ?? null) !== draft.bodyFatPct ||
     (profile.kcalOverride ?? null) !== draft.kcalOverride ||
     profile.diet.style !== draft.dietStyle ||

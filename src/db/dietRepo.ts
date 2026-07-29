@@ -1,7 +1,7 @@
 import type { IsoDate, Macros, MealSlot, PlannedMeal, Profile, Uuid } from '@/domain/types'
 import { findSubstitutes, solveDay, solveWeek, type DietDay } from '@/domain/diet/solver'
 import type { ScaledMeal } from '@/domain/diet/scaling'
-import { diffDays, startOfIsoWeek } from '@/domain/dates'
+import { diffDays, startOfWeek } from '@/domain/dates'
 import { DIET_CATALOG } from '@/lib/catalog'
 import { alive, db, newId, stamp } from './db'
 
@@ -52,9 +52,9 @@ export const dietRepo = {
 
   async mealsForWeek(weekStart: IsoDate): Promise<PlannedMeal[]> {
     const rows = alive(await db.plannedMeals.toArray())
-    const start = startOfIsoWeek(weekStart)
+    const start = startOfWeek(weekStart)
     return rows
-      .filter((m) => startOfIsoWeek(m.date) === start)
+      .filter((m) => startOfWeek(m.date) === start)
       .sort((a, b) => a.date.localeCompare(b.date))
   },
 
@@ -74,7 +74,7 @@ export const dietRepo = {
     weekStart: IsoDate,
     targets: Macros,
   ): Promise<GenerateWeekResult> {
-    const start = startOfIsoWeek(weekStart)
+    const start = startOfWeek(weekStart)
     const week = solveWeek({
       ...solverInput(profile, targets, ''),
       seedBase: `${profile.id}|${start}`,
@@ -206,7 +206,7 @@ export const dietRepo = {
     return {
       updatedDays,
       keptLoggedDays,
-      affectedWeeks: [...new Set(updatedDays.map((date) => startOfIsoWeek(date)))],
+      affectedWeeks: [...new Set(updatedDays.map((date) => startOfWeek(date)))],
     }
   },
 

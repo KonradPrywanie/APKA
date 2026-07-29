@@ -8,7 +8,7 @@ import type {
   SessionType,
   Weekday,
 } from '../types'
-import { addDays, diffDays, isoWeekday, startOfIsoWeek } from '../dates'
+import { addDays, diffDays, isoWeekday, startOfWeek, weekOrderIndex } from '../dates'
 import { rngFromSeed } from '../rng'
 import { availableExercises, selectForPatterns } from './exercises'
 import { weekLoad } from './mesocycle'
@@ -17,8 +17,21 @@ import { FOCUS_PATTERNS, strengthSession } from './strength'
 import { MAX_TRAINING_DAYS, weeklySchedule } from './schedule'
 import { derivedWeeklySessions } from './sessionTarget'
 
-export const DEFAULT_PLAN_WEEKS = 12
-const MIN_PLAN_WEEKS = 4
+/**
+ * Horyzont planu: DWA tygodnie.
+ *
+ * Wcześniej było dwanaście i to była fikcja. Obciążenia od tygodnia trzeciego
+ * w górę i tak wynikały z tego, co zostanie zalogowane (`applyWeekProgression`),
+ * więc dziesięć dalszych tygodni było wydrukiem założeń, nie planem: pokazywały
+ * liczby, o których aplikacja wiedziała, że je zmieni.
+ *
+ * Dwa tygodnie to horyzont, na którym plan opiera się na FAKTACH — na sesjach
+ * już odbytych. Rytm bloków 3 + 1 przeżywa krótszy plan dzięki
+ * `blockOffsetWeeks`: kolejne odnowienie startuje tam, gdzie skończyło się
+ * poprzednie, więc deload nadal wypada w co czwartym tygodniu treningu.
+ */
+export const DEFAULT_PLAN_WEEKS = 2
+const MIN_PLAN_WEEKS = 2
 const MAX_PLAN_WEEKS = 24
 /** Poniżej tej liczby ćwiczeń sesja przestaje pokrywać wzorce ruchowe. */
 const MIN_EXERCISES_PER_FOCUS = 3
@@ -70,16 +83,18 @@ export interface GeneratePlanInput {
  *  2. **Ćwiczenia dobieramy raz na ukierunkowanie, nie co tydzień.** Rotacja
  *     ćwiczeń co tydzień uniemożliwia porównanie „czy jestem silniejszy".
  *
- * Tygodnie są wyrównane do tygodni ISO (poniedziałek–niedziela). Sesje
- * wypadające przed `startDate` są pomijane, więc pierwszy tygodień może być
- * częściowy — to lepsze niż plan zaczynający się „w połowie tygodnia"
- * i rozjeżdżający się z kalendarzem na kolejne 12 tygodni.
+ * Tygodnie są wyrównane do tygodnia aplikacji, który zaczyna się w SOBOTĘ
+ * (patrz `WEEK_START_DAY`) — ten sam podział mają jadłospis i lista zakupów,
+ * więc „tydzień 2 planu" i „tydzień 2 zakupów" to ten sam odcinek kalendarza.
+ * Sesje wypadające przed `startDate` są pomijane, więc pierwszy tydzień może
+ * być częściowy — to lepsze niż plan zaczynający się „w połowie tygodnia"
+ * i rozjeżdżający się z kalendarzem do końca.
  */
 export function generatePlan(input: GeneratePlanInput): PlanDraft {
   const { profile, startDate } = input
   const warnings: string[] = []
 
-  const weekStart = startOfIsoWeek(startDate)
+  const weekStart = startOfWeek(startDate)
   const weeks = resolveWeeks(input, weekStart, warnings)
 
   const rng = rngFromSeed(input.seed ?? `${profile.id}|${startDate}`)
@@ -92,7 +107,18 @@ export function generatePlan(input: GeneratePlanInput): PlanDraft {
     )
   }
 
-  const schedule = weeklySchedule(profile)
+  /**
+   * Rozkład tygodnia w kolejności KALENDARZOWEJ tygodnia aplikacji.
+   *
+   * `weeklySchedule` zwraca dni w numeracji ISO (poniedziałek pierwszy), bo
+   * reguły kolizji traktują tydzień cyklicznie i ich to nie dotyczy. Ale sesje
+   * planu muszą wychodzić w kolejności dat: bez tego sobota — pierwszy dzień
+   * tygodnia — lądowała na końcu swojego tygodnia w `PlanDraft.sessions`.
+   * Wyszło z podglądu planu, nie z testów: daty były poprawne, kolejność nie.
+   */
+  const schedule = [...weeklySchedule(profile)].sort(
+    (a, b) => weekOrderIndex(a.dayOfWeek) - weekOrderIndex(b.dayOfWeek),
+  )
 
   /**
    * Reguła „maksymalnie dwa wymagające dni z rzędu" może odebrać sesję, gdy
@@ -155,8 +181,11 @@ export function generatePlan(input: GeneratePlanInput): PlanDraft {
     const load = weekLoad(weekIndex, weeks, profile.goal, input.blockOffsetWeeks ?? 0)
 
     for (const day of schedule) {
-      const date = addDays(weekStart, weekIndex * 7 + (day.dayOfWeek - 1))
-      // Pierwszy tygodień planu może być częściowy.
+      // Przesunięcie liczymy od POCZĄTKU TYGODNIA APLIKACJI, nie od
+      // poniedziałku: `dayOfWeek - 1` wyrzuciłoby sobotę i niedzielę na koniec
+      // tygodnia sobotniego, czyli o sześć dni za daleko.
+      const date = addDays(weekStart, weekIndex * 7 + weekOrderIndex(day.dayOfWeek))
+      // Pierwszy tydzień planu może być częściowy.
       if (diffDays(startDate, date) < 0) continue
 
       let payload: SessionPayload
@@ -208,7 +237,9 @@ export function generatePlan(input: GeneratePlanInput): PlanDraft {
  * Długość planu.
  *
  * Dla celu „przygotowanie do zawodów" liczymy WSTECZ od daty startu, żeby
- * tapering wypadł dokładnie przed zawodami. Pozostałe cele dostają 12 tygodni.
+ * tapering wypadł dokładnie przed zawodami — tylko ten cel wymaga horyzontu
+ * dłuższego niż dwa tygodnie, bo tapering trzeba umieć zaplanować z wyprzedzeniem.
+ * Pozostałe cele dostają `DEFAULT_PLAN_WEEKS`.
  */
 function resolveWeeks(input: GeneratePlanInput, weekStart: IsoDate, warnings: string[]): number {
   const { profile } = input
@@ -216,7 +247,9 @@ function resolveWeeks(input: GeneratePlanInput, weekStart: IsoDate, warnings: st
   if (profile.goal === 'event' && profile.eventDate) {
     const days = diffDays(weekStart, profile.eventDate)
     if (days <= 0) {
-      warnings.push('Data zawodów jest w przeszłości — plan wygenerowano na 12 tygodni.')
+      warnings.push(
+        `Data zawodów jest w przeszłości — plan wygenerowano na ${DEFAULT_PLAN_WEEKS} tygodnie.`,
+      )
       return DEFAULT_PLAN_WEEKS
     }
     const raw = Math.ceil(days / 7)
@@ -257,8 +290,42 @@ export function verifyWeekdayAlignment(plan: PlanDraft): boolean {
   return plan.sessions.every((s) => isoWeekday(s.date) === s.dayOfWeek)
 }
 
+export interface PlanWeekRange {
+  weekIndex: number
+  /** Sobota — pierwszy dzień tygodnia planu. */
+  start: IsoDate
+  /** Piątek — ostatni dzień tygodnia planu. */
+  end: IsoDate
+}
+
+/**
+ * Od kiedy do kiedy trwa dany tydzień planu.
+ *
+ * Numer tygodnia bez daty nic nie mówi: „tydzień 2" to informacja o pozycji
+ * w cyklu, a nie o tym, czy chodzi o ten tydzień, czy o następny. Licząc
+ * z `startOfWeek(plan.startDate)`, a nie z pierwszej sesji, dostajemy ten sam
+ * podział co jadłospis i lista zakupów — także wtedy, gdy pierwszy tydzień
+ * planu jest częściowy i nie ma sesji w sobotę.
+ */
+export function planWeekRange(
+  planStartDate: IsoDate,
+  weekIndex: number,
+  weeks?: number,
+): PlanWeekRange {
+  if (weekIndex < 0 || (weeks !== undefined && weekIndex >= weeks)) {
+    throw new RangeError(`Tydzień ${weekIndex} poza planem`)
+  }
+  const start = addDays(startOfWeek(planStartDate), weekIndex * 7)
+  return { weekIndex, start, end: addDays(start, 6) }
+}
+
+/** Zakresy wszystkich tygodni planu — do przełącznika tygodni. */
+export function planWeekRanges(planStartDate: IsoDate, weeks: number): PlanWeekRange[] {
+  return Array.from({ length: weeks }, (_, i) => planWeekRange(planStartDate, i, weeks))
+}
+
 export interface PlanTimeline {
-  /** Poniedziałek tygodnia, w którym plan się zaczyna. */
+  /** Sobota tygodnia, w którym plan się zaczyna. */
   weekStart: IsoDate
   lastDate: IsoDate
   /** Numer tygodnia planu dla podanej daty. Null poza zakresem planu. */
@@ -281,7 +348,7 @@ export interface PlanTimeline {
  * propozycji odnowienia. Czysta funkcja, żeby dała się przetestować bez bazy.
  */
 export function planTimeline(startDate: IsoDate, weeks: number, today: IsoDate): PlanTimeline {
-  const weekStart = startOfIsoWeek(startDate)
+  const weekStart = startOfWeek(startDate)
   const lastDate = addDays(weekStart, weeks * 7 - 1)
   const daysFromStart = diffDays(weekStart, today)
   const daysRemaining = diffDays(today, lastDate)

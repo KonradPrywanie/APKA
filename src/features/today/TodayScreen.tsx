@@ -5,7 +5,7 @@ import type { Profile } from '@/domain/types'
 import { todayIso } from '@/domain/dates'
 import { planRepo } from '@/db/planRepo'
 import { sessionLogRepo, weightRepo } from '@/db/repositories'
-import { formatDateLong, signed } from '@/lib/format'
+import { formatDateLong, pl, signed } from '@/lib/format'
 import {
   Button,
   Callout,
@@ -21,6 +21,7 @@ import { useTargets } from '../shared/useTargets'
 import { PlanRenewalCard, PlanSetupCard } from '../shared/GenerateCards'
 import { SessionCard } from '../training/SessionCard'
 import { DietDayPanel } from '../diet/DietDayPanel'
+import { BodyMeasurementCard } from './BodyMeasurementCard'
 
 export function TodayScreen({ profile }: { profile: Profile }) {
   const today = todayIso()
@@ -85,14 +86,14 @@ export function TodayScreen({ profile }: { profile: Profile }) {
       <DietDayPanel profile={profile} date={today} targets={state.targets} />
 
       <Card>
-        <SectionTitle hint="Decyzje opierają się na trendzie, nie na ostatnim pomiarze — dobowe wahania nawodnienia to ±1,5 kg.">
+        <SectionTitle hint="Ważenie jest historią, nie wejściem do wyliczeń — dobowe wahania nawodnienia to ±1,5 kg i cel kaloryczny nie ma się od nich ruszać.">
           Masa ciała
         </SectionTitle>
         <div className="grid grid-cols-2 gap-2">
           <Stat
             label="Trend"
-            value={state.trend.at(-1)?.trendKg ?? '—'}
-            unit={state.trend.length > 0 ? 'kg' : undefined}
+            value={state.trendWeightKg ?? '—'}
+            unit={state.trendWeightKg !== null ? 'kg' : undefined}
             hint={`${state.measurementCount} pomiar(ów)`}
           />
           <Stat
@@ -106,35 +107,46 @@ export function TodayScreen({ profile }: { profile: Profile }) {
         </div>
       </Card>
 
+      {/* Obwody: raz w tygodniu, w sobotę. Poza sobotą karta pokazuje ostatni
+          pomiar i schowany formularz — patrz `BodyMeasurementCard`. */}
+      <BodyMeasurementCard today={today} />
+
       <Card>
-        <SectionTitle>Zapotrzebowanie</SectionTitle>
+        <SectionTitle hint={`Policzone z masy odniesienia ${pl(state.referenceWeightKg)} kg z profilu. Kolejne ważenia tego nie zmieniają.`}>
+          Zapotrzebowanie
+        </SectionTitle>
         <div className="grid grid-cols-2 gap-2">
           <Stat label="BMI" value={state.targets.bmi} />
           <Stat label="BMR" value={state.targets.bmr} unit="kcal" />
           <Stat
-            label={state.adaptive ? 'TDEE realny' : 'TDEE szacowany'}
+            label="TDEE szacowany"
             value={state.targets.tdee}
             unit="kcal"
-            hint={
-              state.adaptive
-                ? `${state.adaptive.daysUsed} dni danych`
-                : 'z mnożnika aktywności'
-            }
+            hint="z mnożnika aktywności"
           />
           <Stat label="Cel" value={state.targets.kcal} unit="kcal" />
         </div>
 
         <div className="mt-3">
           {state.adaptive ? (
+            /**
+             * Wydatek z danych jest INFORMACJĄ, nie nowym celem.
+             *
+             * Podmiana celu za plecami użytkowniczki przestawiałaby jadłospis
+             * i listę zakupów po każdym wejściu na wagę — patrz `useTargets`.
+             * Liczba jest za to cenna sama w sobie: mówi, czy deficyt istnieje
+             * w rzeczywistości, a nie tylko w arkuszu.
+             */
             <Callout
               tone={state.adaptive.warnings.length > 0 ? 'warn' : 'info'}
-              title={`Wydatek policzony z danych — pewność ${
+              title={`Informacyjnie: realny wydatek ${state.adaptive.tdee} kcal — pewność ${
                 { low: 'niska', medium: 'średnia', high: 'wysoka' }[state.adaptive.confidence]
               }`}
             >
               Średnie spożycie {state.adaptive.avgIntakeKcal} kcal przy zmianie trendu{' '}
               {signed(state.adaptive.trendChangeKg, 2)} kg w {state.adaptive.daysUsed} dni.
-              Pokrycie logowania {Math.round(state.adaptive.coverage * 100)}%.
+              Pokrycie logowania {Math.round(state.adaptive.coverage * 100)}%. Cel powyżej
+              zostaje bez zmian — masę odniesienia zmienia się świadomie, w Profilu.
               {state.adaptive.warnings.map((w) => (
                 <span key={w.code} className="mt-1 block">
                   {w.message}
@@ -142,9 +154,10 @@ export function TodayScreen({ profile }: { profile: Profile }) {
               ))}
             </Callout>
           ) : (
-            <Callout title="Wydatek jest jeszcze szacowany">
-              Mnożniki aktywności potrafią chybić o 300–500 kcal. Po 14 dniach ważenia
-              i logowania posiłków aplikacja policzy Twój realny wydatek z danych.
+            <Callout title="Realnego wydatku jeszcze nie policzymy">
+              Po 14 dniach ważenia i logowania posiłków aplikacja pokaże, ile faktycznie
+              wydajesz. To będzie informacja do porównania z celem, nie automatyczna
+              zmiana celu.
             </Callout>
           )}
         </div>

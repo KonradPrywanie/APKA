@@ -14,19 +14,28 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import type { Profile } from '@/domain/types'
+import type { BodyMetric, Profile } from '@/domain/types'
 import { weightTrend } from '@/domain/calc'
 import {
   adherence,
+  bodyMetricSeries,
   dailyKcal,
+  measuredMetrics,
   weeklyDistance,
   weeklyVolume,
   withinRange,
   type RangeDays,
 } from '@/domain/stats/aggregate'
-import { startOfIsoWeek, todayIso } from '@/domain/dates'
-import { mealLogRepo, sessionLogRepo, weightRepo } from '@/db/repositories'
+import { startOfWeek, todayIso } from '@/domain/dates'
+import {
+  BODY_METRICS,
+  bodyMeasurementRepo,
+  mealLogRepo,
+  sessionLogRepo,
+  weightRepo,
+} from '@/db/repositories'
 import { planRepo } from '@/db/planRepo'
+import { BODY_METRIC_LABELS } from '@/lib/labels'
 import { pl, signed } from '@/lib/format'
 import { Card, SectionTitle, Spinner, Stat } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
@@ -47,15 +56,26 @@ export function StatsScreen({ profile }: { profile: Profile }) {
   const today = todayIso()
   // Jeden filtr nad wszystkim, co obejmuje — nie po jednym na wykres.
   const [range, setRange] = useState<RangeDays>(30)
+  /**
+   * Obwody: JEDNA miara na wykresie, wybierana zakładką.
+   *
+   * Zwalidowana paleta ma trzy slot kategorialne (patrz `chartTheme.ts`),
+   * a miar jest pięć — pięć serii wymusiłoby kolory, które nie przechodzą
+   * separacji CVD. Poza tym talia i ramię różnią się o kilkadziesiąt
+   * centymetrów, więc na jednej osi zmiana o dwa centymetry w ramieniu byłaby
+   * niewidoczna. Wszystkie miary naraz są w widoku tabelarycznym.
+   */
+  const [metric, setMetric] = useState<BodyMetric>('waistCm')
   const targetsState = useTargets(profile)
 
   const data = useLiveQuery(async () => {
-    const [entries, logs, cardio, intake, plan] = await Promise.all([
+    const [entries, logs, cardio, intake, plan, measurements] = await Promise.all([
       weightRepo.all(),
       sessionLogRepo.all(),
       sessionLogRepo.allCardio(),
       mealLogRepo.dailyIntake(),
       planRepo.active(),
+      bodyMeasurementRepo.all(),
     ])
 
     const sets = (
@@ -72,11 +92,11 @@ export function StatsScreen({ profile }: { profile: Profile }) {
       for (let week = 0; week < plan.weeks; week++) {
         const sessions = await planRepo.sessionsForWeek(plan.id, week)
         const first = sessions[0]
-        if (first?.phase === 'deload') deloadWeekStarts.add(startOfIsoWeek(first.date))
+        if (first?.phase === 'deload') deloadWeekStarts.add(startOfWeek(first.date))
       }
     }
 
-    return { entries, logs, cardio, sets, mealLogs, deloadWeekStarts }
+    return { entries, logs, cardio, sets, mealLogs, deloadWeekStarts, measurements }
   }, [])
 
   if (!data || !targetsState) return <Spinner />
@@ -84,6 +104,12 @@ export function StatsScreen({ profile }: { profile: Profile }) {
   const entries = withinRange(data.entries, today, range)
   const logs = withinRange(data.logs, today, range)
   const mealLogs = withinRange(data.mealLogs, today, range)
+  const measurements = withinRange(data.measurements, today, range)
+
+  const availableMetrics = measuredMetrics(measurements, BODY_METRICS)
+  // Zakładka wybrana wcześniej może nie mieć pomiarów w tym zakresie.
+  const activeMetric = availableMetrics.includes(metric) ? metric : availableMetrics[0]
+  const bodySeries = activeMetric ? bodyMetricSeries(measurements, activeMetric) : null
 
   const trend = weightTrend(entries)
   const volume = weeklyVolume(logs, data.sets, data.deloadWeekStarts)
@@ -239,6 +265,102 @@ export function StatsScreen({ profile }: { profile: Profile }) {
             </LineChart>
           </ResponsiveContainer>
         </div>
+      </ChartCard>
+
+      {/* ── Obwody ciała: jedna miara na raz, wybór zakładką ── */}
+      <ChartCard
+        title="Pomiary ciała"
+        hint="Obwody w centymetrach, wpisywane w sobotę. Pokazują to, czego waga nie pokaże: masa może stać w miejscu, gdy talia schodzi."
+        isEmpty={!bodySeries || bodySeries.points.length === 0}
+        emptyMessage="Brak pomiarów w tym zakresie. Obwody wpiszesz w sobotę na ekranie Dziś."
+        table={{
+          headers: ['Data', ...BODY_METRICS.map((m) => `${BODY_METRIC_LABELS[m]} [cm]`)],
+          rows: measurements.map((row) => [
+            row.date,
+            ...BODY_METRICS.map((m) => (row[m] === undefined ? '—' : pl(row[m] as number))),
+          ]),
+        }}
+      >
+        {availableMetrics.length > 1 && (
+          <div className="mb-3 flex flex-wrap gap-1.5 print:hidden">
+            {availableMetrics.map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => setMetric(option)}
+                className={`min-h-11 rounded-xl border px-3 text-sm transition-colors ${
+                  option === activeMetric
+                    ? 'border-[var(--color-accent)] bg-[var(--color-accent-strong)]/15 font-semibold'
+                    : 'border-[var(--color-border)] bg-[var(--color-surface-2)]'
+                }`}
+              >
+                {BODY_METRIC_LABELS[option]}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {bodySeries && activeMetric && (
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <Stat
+                label={BODY_METRIC_LABELS[activeMetric]}
+                value={bodySeries.last ?? '—'}
+                unit={bodySeries.last !== null ? 'cm' : undefined}
+              />
+              <Stat
+                label="Zmiana w zakresie"
+                value={bodySeries.changeCm !== null ? signed(bodySeries.changeCm) : '—'}
+                unit={bodySeries.changeCm !== null ? 'cm' : undefined}
+                hint={`${bodySeries.points.length} pomiar(ów)`}
+              />
+            </div>
+            <div className="mt-3" style={{ height: CHART_HEIGHT }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart
+                  data={bodySeries.points}
+                  margin={{ top: 8, right: 8, bottom: 0, left: -12 }}
+                >
+                  <CartesianGrid stroke={CHART.grid} strokeDasharray="0" vertical={false} />
+                  <XAxis dataKey="date" tickFormatter={shortDate} {...AXIS_PROPS} />
+                  {/* Obwód nie zaczyna się od zera — obcięta oś jest tu poprawna,
+                      tak samo jak przy masie ciała. */}
+                  <YAxis domain={['dataMin - 2', 'dataMax + 2']} width={44} {...AXIS_PROPS} />
+                  <Tooltip
+                    cursor={{ stroke: CHART.grid }}
+                    content={({ active, payload, label }) =>
+                      active && payload?.length ? (
+                        <ChartTooltip
+                          title={String(label)}
+                          rows={[
+                            {
+                              label: BODY_METRIC_LABELS[activeMetric],
+                              value: `${pl(Number(payload[0]?.value ?? 0))} cm`,
+                              color: CHART.series1,
+                            },
+                          ]}
+                        />
+                      ) : null
+                    }
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="valueCm"
+                    stroke={CHART.series1}
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    // Pomiary są tygodniowe, więc punktów jest mało i każdy
+                    // z nich jest informacją — nie ukrywamy ich pod linią.
+                    dot={{ r: 4, fill: CHART.series1, stroke: CHART.surface, strokeWidth: 2 }}
+                    activeDot={{ r: 5, fill: CHART.series1, stroke: CHART.surface, strokeWidth: 2 }}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </>
+        )}
       </ChartCard>
 
       {/* ── Objętość: jedna seria, deload wyróżniony szarym ── */}

@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import type {
+  BodyMeasurement,
   CardioLog,
   MealLog,
   PlannedMeal,
@@ -26,6 +27,7 @@ import type {
 export class FitPlannerDb extends Dexie {
   profiles!: Table<Profile, string>
   weightEntries!: Table<WeightEntry, string>
+  bodyMeasurements!: Table<BodyMeasurement, string>
 
   trainingPlans!: Table<TrainingPlan, string>
   plannedSessions!: Table<PlannedSession, string>
@@ -57,6 +59,14 @@ export class FitPlannerDb extends Dexie {
       plannedMeals: 'id, date, [date+slot], recipeId, updatedAt',
       mealLogs: 'id, date, [date+slot], updatedAt',
       shoppingLists: 'id, weekStart, updatedAt',
+    })
+
+    // ── Wersja 2 ──────────────────────────────────────────────────────
+    // Obwody ciała w centymetrach, wpisywane raz w tygodniu w sobotę.
+    // Bez `upgrade()`: nowa tabela startuje pusta, istniejące dane nietknięte.
+    // Wersja 1 zostaje wyżej dosłownie taka, jak została wydana.
+    this.version(2).stores({
+      bodyMeasurements: 'id, date, updatedAt',
     })
   }
 }

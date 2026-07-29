@@ -3,7 +3,9 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { Profile, SessionLog } from '@/domain/types'
 import { planRepo } from '@/db/planRepo'
 import { sessionLogRepo } from '@/db/repositories'
+import { planWeekRanges } from '@/domain/training/planGenerator'
 import { todayIso } from '@/domain/dates'
+import { formatDateLong, formatDayMonth, formatWeekRange, weeksLabel } from '@/lib/format'
 import { Badge, Callout, Spinner } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { PlanRenewalCard, PlanSetupCard } from '../shared/GenerateCards'
@@ -68,30 +70,52 @@ export function PlanScreen({ profile }: { profile: Profile }) {
     else extraByDate.set(log.date, [log])
   }
 
+  /**
+   * Zakresy dat tygodni planu.
+   *
+   * Sam numer nie mówi, o który odcinek kalendarza chodzi — a przy tygodniu
+   * zaczynającym się w SOBOTĘ tym bardziej, bo to nie jest granica, której
+   * ktokolwiek się domyśli. Dlatego data jest na przycisku, nie w podpowiedzi.
+   */
+  const weekRanges = planWeekRanges(plan.startDate, plan.weeks)
+  const activeRange = weekRanges[activeWeek]
+
   return (
     <Screen>
       <ScreenHeader
         title="Plan treningowy"
-        subtitle={`Wersja ${plan.version} · ${plan.weeks} tygodni · start ${plan.startDate}`}
+        subtitle={`Wersja ${plan.version} · ${weeksLabel(plan.weeks)} · od ${formatDayMonth(plan.startDate)}`}
         action={phase ? <Badge tone="accent">{PHASE_LABELS[phase]}</Badge> : undefined}
       />
 
       <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {Array.from({ length: plan.weeks }, (_, i) => (
+        {weekRanges.map((range) => (
           <button
-            key={i}
+            key={range.weekIndex}
             type="button"
-            onClick={() => setWeekIndex(i)}
-            className={`min-h-11 min-w-11 shrink-0 rounded-xl border px-3 text-sm transition-colors ${
-              i === activeWeek
+            onClick={() => setWeekIndex(range.weekIndex)}
+            aria-label={`Tydzień ${range.weekIndex + 1}: ${formatWeekRange(range.start, range.end)}`}
+            className={`min-h-11 shrink-0 rounded-xl border px-3 py-1.5 text-sm leading-tight transition-colors ${
+              range.weekIndex === activeWeek
                 ? 'border-[var(--color-accent)] bg-[var(--color-accent-strong)]/15 font-semibold'
                 : 'border-[var(--color-border)] bg-[var(--color-surface-2)]'
-            } ${i === data.currentWeek ? 'ring-1 ring-[var(--color-accent)]/40' : ''}`}
+            } ${range.weekIndex === data.currentWeek ? 'ring-1 ring-[var(--color-accent)]/40' : ''}`}
           >
-            {i + 1}
+            <span className="block">Tydz. {range.weekIndex + 1}</span>
+            <span className="block text-xs font-normal whitespace-nowrap text-[var(--color-text-dim)]">
+              {formatWeekRange(range.start, range.end)}
+            </span>
           </button>
         ))}
       </div>
+
+      {activeRange && (
+        <p className="-mt-1 text-sm text-[var(--color-text-dim)]">
+          Tydzień {activeWeek + 1} z {plan.weeks}: {formatDateLong(activeRange.start)} –{' '}
+          {formatDateLong(activeRange.end)}
+          {activeWeek === data.currentWeek && ' · trwa teraz'}
+        </p>
+      )}
 
       {phase === 'deload' && (
         <Callout title="Tydzień deloadu">

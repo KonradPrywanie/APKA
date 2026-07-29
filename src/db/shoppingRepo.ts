@@ -1,6 +1,6 @@
 import type { IsoDate, ShoppingList, Uuid } from '@/domain/types'
 import { buildShoppingList, type DaySource } from '@/domain/shopping/aggregate'
-import { startOfIsoWeek } from '@/domain/dates'
+import { startOfWeek } from '@/domain/dates'
 import { PRODUCTS_BY_ID } from '@/lib/catalog'
 import { alive, db, newId, stamp } from './db'
 import { dietRepo } from './dietRepo'
@@ -14,12 +14,12 @@ import { dietRepo } from './dietRepo'
  */
 export const shoppingRepo = {
   async forWeek(weekStart: IsoDate): Promise<ShoppingList | undefined> {
-    const start = startOfIsoWeek(weekStart)
+    const start = startOfWeek(weekStart)
     return alive(await db.shoppingLists.where('weekStart').equals(start).toArray())[0]
   },
 
   async build(weekStart: IsoDate): Promise<ShoppingList> {
-    const start = startOfIsoWeek(weekStart)
+    const start = startOfWeek(weekStart)
     const meals = await dietRepo.mealsForWeek(start)
 
     const byDate = new Map<IsoDate, DaySource>()

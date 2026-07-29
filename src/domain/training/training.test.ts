@@ -955,8 +955,9 @@ describe('swimSession', () => {
 // ════════════════════════════════════════════════════════════════════
 
 describe('generatePlan', () => {
-  // 2026-08-03 to poniedziałek — plan nie ma częściowego pierwszego tygodnia.
-  const START = '2026-08-03'
+  // 2026-08-01 to SOBOTA, czyli pierwszy dzień tygodnia w tej aplikacji —
+  // plan nie ma wtedy częściowego pierwszego tygodnia.
+  const START = '2026-08-01'
 
   function plan(patch: Partial<Profile> = {}, weeks?: number) {
     return generatePlan({
@@ -968,10 +969,22 @@ describe('generatePlan', () => {
     })
   }
 
-  it('generuje 12 tygodni × 7 dni', () => {
+  it('domyślnie generuje dwa pełne tygodnie', () => {
+    // Dwa tygodnie, bo dalsze i tak wynikają z tego, co zostanie zalogowane —
+    // dłuższy horyzont byłby wydrukiem założeń, nie planem.
     const result = plan()
+    expect(DEFAULT_PLAN_WEEKS).toBe(2)
     expect(result.weeks).toBe(DEFAULT_PLAN_WEEKS)
     expect(result.sessions).toHaveLength(DEFAULT_PLAN_WEEKS * 7)
+  })
+
+  it('pierwszym dniem tygodnia planu jest sobota', () => {
+    const result = plan({}, 4)
+    for (const weekIndex of [0, 1, 2, 3]) {
+      const week = result.sessions.filter((s) => s.weekIndex === weekIndex)
+      const first = week.reduce((earliest, s) => (s.date < earliest.date ? s : earliest), week[0]!)
+      expect(isoWeekday(first.date), `tydzień ${weekIndex}`).toBe(6)
+    }
   })
 
   it('dzień tygodnia każdej sesji zgadza się z jej datą', () => {
@@ -995,7 +1008,10 @@ describe('generatePlan', () => {
   })
 
   it('zawiera tygodnie deloadu', () => {
-    const phases = new Set(plan().sessions.map((s) => s.phase))
+    // Deload wypada w co czwartym tygodniu, więc widać go dopiero na planie
+    // dłuższym niż domyślne dwa tygodnie. W planach dwutygodniowych rytm
+    // podtrzymuje `blockOffsetWeeks` przy odnowieniu — patrz `planRepo`.
+    const phases = new Set(plan({}, 12).sessions.map((s) => s.phase))
     expect(phases.has('accumulation')).toBe(true)
     expect(phases.has('deload')).toBe(true)
   })
@@ -1124,7 +1140,7 @@ describe('generatePlan', () => {
 
   it('struktura tygodnia jest stała przez cały plan', () => {
     // Bez tego nie da się śledzić progresji na tych samych ćwiczeniach.
-    const result = plan()
+    const result = plan({}, 12)
     const week0 = result.sessions.filter((s) => s.weekIndex === 0)
     const week5 = result.sessions.filter((s) => s.weekIndex === 5)
     expect(week5.map((s) => `${s.dayOfWeek}:${s.type}`)).toEqual(
@@ -1133,7 +1149,7 @@ describe('generatePlan', () => {
   })
 
   it('te same ćwiczenia wracają w kolejnych tygodniach', () => {
-    const result = plan()
+    const result = plan({}, 12)
     const idsFor = (week: number) =>
       result.sessions
         .filter((s) => s.weekIndex === week && s.payload.kind === 'strength')
@@ -1145,14 +1161,14 @@ describe('generatePlan', () => {
     const result = generatePlan({
       profile: profile({
         goal: 'event',
-        eventDate: '2026-10-05', // ~9 tygodni od 2026-08-03
+        eventDate: '2026-10-05', // 65 dni od soboty 2026-08-01 → 10 tygodni
         equipment: ['gym', 'running'],
       }),
       startDate: START,
       exercises: EXERCISES,
       seed: 'event',
     })
-    expect(result.weeks).toBe(9)
+    expect(result.weeks).toBe(10)
     const lastWeekPhases = result.sessions
       .filter((s) => s.weekIndex === result.weeks - 1)
       .map((s) => s.phase)

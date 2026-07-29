@@ -38,8 +38,36 @@ export function isoWeekday(date: IsoDate): Weekday {
   return (jsDay === 0 ? 7 : jsDay) as Weekday
 }
 
-export function startOfIsoWeek(date: IsoDate): IsoDate {
-  return addDays(date, -(isoWeekday(date) - 1))
+/**
+ * Pierwszy dzień tygodnia w tej aplikacji: SOBOTA.
+ *
+ * Numeracja dni pozostaje ISO (1 = poniedziałek), zmienia się wyłącznie punkt
+ * cięcia tygodnia. Tydzień sobotnio-piątkowy jest tu decyzją użytkową, nie
+ * kosmetyczną: sobota to dzień pomiarów ciała i dzień, w którym robi się
+ * zakupy na kolejne dni, więc lista zakupów, jadłospis i tydzień planu muszą
+ * kończyć się razem z tym cyklem. Tydzień ISO rozcinałby zakupy na pół.
+ */
+export const WEEK_START_DAY: Weekday = 6
+
+/** Początek tygodnia (sobota) zawierającego podaną datę. */
+export function startOfWeek(date: IsoDate, weekStartDay: Weekday = WEEK_START_DAY): IsoDate {
+  return addDays(date, -weekOrderIndex(isoWeekday(date), weekStartDay))
+}
+
+/** Ostatni dzień tygodnia (piątek) zawierającego podaną datę. */
+export function endOfWeek(date: IsoDate, weekStartDay: Weekday = WEEK_START_DAY): IsoDate {
+  return addDays(startOfWeek(date, weekStartDay), 6)
+}
+
+/**
+ * Pozycja dnia w tygodniu, 0–6, licząc od `weekStartDay`.
+ *
+ * Potrzebna wszędzie, gdzie dni trzeba UPORZĄDKOWAĆ albo przeliczyć na
+ * przesunięcie od początku tygodnia: sortowanie po `dayOfWeek` dawałoby
+ * poniedziałek przed sobotą, czyli kolejność z innego tygodnia.
+ */
+export function weekOrderIndex(day: Weekday, weekStartDay: Weekday = WEEK_START_DAY): number {
+  return (day - weekStartDay + 7) % 7
 }
 
 /** Kolejne daty od `from` do `to` włącznie. */

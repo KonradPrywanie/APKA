@@ -1,4 +1,6 @@
 import type {
+  BodyMeasurement,
+  BodyMetric,
   CardioLog,
   IsoDate,
   Macros,
@@ -92,6 +94,106 @@ export const weightRepo = {
   async latest(): Promise<WeightEntry | undefined> {
     return (await weightRepo.all()).at(-1)
   },
+}
+
+// ───────────────────────────────────────────── Obwody ciała
+
+/** Miary, o które pyta formularz — kolejność jest kolejnością pól. */
+export const BODY_METRICS: readonly BodyMetric[] = [
+  'waistCm',
+  'hipsCm',
+  'chestCm',
+  'thighCm',
+  'armCm',
+]
+
+export type BodyMeasurementInput = Partial<Record<BodyMetric, number | null>> & {
+  notes?: string
+}
+
+/**
+ * Obwody ciała.
+ *
+ * Ta sama zasada jednego wpisu na dzień, co w `weightRepo` — poprawka pomiaru
+ * nadpisuje wpis z tego dnia, a nie dokłada drugi. Pusty wpis jest odrzucany:
+ * rekord bez ani jednej miary nic nie znaczy, a zaśmiecałby wykres i historię.
+ */
+export const bodyMeasurementRepo = {
+  async all(): Promise<BodyMeasurement[]> {
+    const rows = await db.bodyMeasurements.orderBy('date').toArray()
+    return alive(rows)
+  },
+
+  async onDate(date: IsoDate): Promise<BodyMeasurement | undefined> {
+    return alive(await db.bodyMeasurements.where('date').equals(date).toArray())[0]
+  },
+
+  /** Wpisy z zakresu dat włącznie — do sprawdzenia, czy tydzień ma pomiar. */
+  async inRange(from: IsoDate, to: IsoDate): Promise<BodyMeasurement[]> {
+    return (await bodyMeasurementRepo.all()).filter((row) => row.date >= from && row.date <= to)
+  },
+
+  async latest(): Promise<BodyMeasurement | undefined> {
+    return (await bodyMeasurementRepo.all()).at(-1)
+  },
+
+  async upsert(date: IsoDate, input: BodyMeasurementInput): Promise<BodyMeasurement> {
+    const values: Partial<Record<BodyMetric, number>> = {}
+    for (const metric of BODY_METRICS) {
+      const value = input[metric]
+      if (value == null) continue
+      if (!Number.isFinite(value) || value <= 0) {
+        throw new RangeError(`Obwód ${metric} musi być dodatni`)
+      }
+      values[metric] = Math.round(value * 10) / 10
+    }
+    if (Object.keys(values).length === 0) {
+      throw new RangeError('Podaj przynajmniej jeden obwód')
+    }
+
+    const sameDay = alive(await db.bodyMeasurements.where('date').equals(date).toArray())
+    const now = stamp()
+    const first = sameDay[0]
+
+    const notes = input.notes?.trim()
+    const entry: BodyMeasurement = first
+      ? // Nadpisanie czyści miary pominięte w formularzu — inaczej nie dałoby
+        // się skasować omyłkowego wpisu, a tylko go zmienić na inną liczbę.
+        { ...first, ...blankMetrics(), ...values, notes, updatedAt: now }
+      : {
+          id: newId(),
+          date,
+          ...values,
+          notes,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        }
+
+    for (const dup of sameDay.slice(1)) {
+      await db.bodyMeasurements.put({ ...dup, deletedAt: now, updatedAt: now })
+    }
+
+    await db.bodyMeasurements.put(entry)
+    return entry
+  },
+
+  async softDelete(id: Uuid): Promise<void> {
+    const row = await db.bodyMeasurements.get(id)
+    if (!row) return
+    const now = stamp()
+    await db.bodyMeasurements.put({ ...row, deletedAt: now, updatedAt: now })
+  },
+}
+
+function blankMetrics(): Record<BodyMetric, undefined> {
+  return {
+    waistCm: undefined,
+    hipsCm: undefined,
+    chestCm: undefined,
+    thighCm: undefined,
+    armCm: undefined,
+  }
 }
 
 // ─────────────────────────────────────────────── Log posiłków

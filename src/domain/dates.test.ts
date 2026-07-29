@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { addDays, dateRange, diffDays, isoWeekday, startOfIsoWeek, toIsoDate } from './dates'
+import {
+  addDays,
+  dateRange,
+  diffDays,
+  endOfWeek,
+  isoWeekday,
+  startOfWeek,
+  toIsoDate,
+  weekOrderIndex,
+  WEEK_START_DAY,
+} from './dates'
 
 describe('dates', () => {
   it('liczy różnicę dni', () => {
@@ -30,10 +40,39 @@ describe('dates', () => {
     expect(isoWeekday('2026-01-05')).toBe(1) // poniedziałek
   })
 
-  it('cofa do poniedziałku bieżącego tygodnia', () => {
-    expect(startOfIsoWeek('2026-01-01')).toBe('2025-12-29')
-    expect(startOfIsoWeek('2026-01-05')).toBe('2026-01-05')
-    expect(startOfIsoWeek('2026-01-04')).toBe('2025-12-29')
+  it('tydzień zaczyna się w sobotę', () => {
+    expect(WEEK_START_DAY).toBe(6)
+    // 2026-08-01 to sobota — jest własnym początkiem tygodnia.
+    expect(startOfWeek('2026-08-01')).toBe('2026-08-01')
+    // Niedziela należy do tygodnia POPRZEDZAJĄCEJ ją soboty, nie do następnej.
+    expect(startOfWeek('2026-08-02')).toBe('2026-08-01')
+    expect(startOfWeek('2026-08-05')).toBe('2026-08-01') // środa
+    expect(startOfWeek('2026-08-07')).toBe('2026-08-01') // piątek — ostatni dzień
+    expect(startOfWeek('2026-08-08')).toBe('2026-08-08') // kolejna sobota
+  })
+
+  it('tydzień kończy się w piątek', () => {
+    expect(endOfWeek('2026-08-01')).toBe('2026-08-07')
+    expect(endOfWeek('2026-08-05')).toBe('2026-08-07')
+    expect(diffDays(startOfWeek('2026-08-05'), endOfWeek('2026-08-05'))).toBe(6)
+  })
+
+  it('weekOrderIndex porządkuje dni od soboty', () => {
+    expect(weekOrderIndex(6)).toBe(0) // sobota
+    expect(weekOrderIndex(7)).toBe(1) // niedziela
+    expect(weekOrderIndex(1)).toBe(2) // poniedziałek
+    expect(weekOrderIndex(5)).toBe(6) // piątek
+  })
+
+  it('startOfWeek zgadza się z isoWeekday dla każdego dnia', () => {
+    // Niezmiennik: początek tygodnia zawsze wypada w dniu WEEK_START_DAY
+    // i nigdy nie jest datą z przyszłości.
+    for (const date of dateRange('2026-08-01', '2026-09-15')) {
+      const start = startOfWeek(date)
+      expect(isoWeekday(start)).toBe(WEEK_START_DAY)
+      expect(diffDays(start, date)).toBeGreaterThanOrEqual(0)
+      expect(diffDays(start, date)).toBeLessThan(7)
+    }
   })
 
   it('generuje zakres dat włącznie z krańcami', () => {

@@ -1,14 +1,27 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { Profile, SetLog, StrengthPayload } from '@/domain/types'
+import type { Profile, RunPayload, SetLog, StrengthPayload } from '@/domain/types'
 import { macros } from '@/domain/calc/macros'
-import { addDays, startOfIsoWeek } from '@/domain/dates'
+import { DEFAULT_PLAN_WEEKS } from '@/domain/training/planGenerator'
+import { MissingPlanInputsError } from '@/domain/training/planInputs'
+import { addDays, startOfWeek } from '@/domain/dates'
 import { db } from './db'
-import { mealLogRepo, profileRepo, sessionLogRepo, weightRepo } from './repositories'
+import {
+  bodyMeasurementRepo,
+  mealLogRepo,
+  profileRepo,
+  sessionLogRepo,
+  weightRepo,
+} from './repositories'
 import { applyWeekProgression, planRepo, resyncPlan } from './planRepo'
 import { dietRepo } from './dietRepo'
 import { shoppingRepo } from './shoppingRepo'
 
-const START = '2026-08-03' // poniedziałek
+/**
+ * Start w SOBOTĘ — tydzień aplikacji zaczyna się w sobotę, więc plan
+ * rozpoczęty w środku tygodnia byłby częściowy i liczby sesji przestałyby
+ * być wielokrotnością siódemki. To jest właściwość planu, nie testu.
+ */
+const START = '2026-08-01'
 const TARGETS = macros({ kcal: 2207, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
 
 function profileInput(patch: Partial<Profile> = {}) {
@@ -23,9 +36,12 @@ function profileInput(patch: Partial<Profile> = {}) {
     experience: 'intermediate' as const,
     equipment: ['gym', 'dumbbells', 'home', 'running'] as Profile['equipment'],
     availableDays: [1, 2, 4, 5] as Profile['availableDays'],
-    weeklySessionTarget: 4,
     emphasis: 'balanced' as const,
     sessionMinutes: 60,
+    // Punkt wyjścia w cardio jest warunkiem wygenerowania planu — bez niego
+    // `generateAndSave` odmawia (patrz `missingPlanInputs`).
+    runBaseline: { distanceM: 6000, paceSecPerKm: 330 },
+    swimBaseline: { laps: 20, poolLengthM: 25 as const, stroke: 'freestyle' as const },
     diet: {
       style: 'omnivore' as const,
       allergens: [],
@@ -505,7 +521,7 @@ describe('dietRepo.resyncFromDate', () => {
     await dietRepo.generateWeek(profile, START, TARGETS)
     const leanerTargets = macros({ kcal: 1800, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
     const result = await dietRepo.resyncFromDate(profile, START, leanerTargets)
-    expect(result.affectedWeeks).toContain(startOfIsoWeek(START))
+    expect(result.affectedWeeks).toContain(startOfWeek(START))
   })
 })
 
@@ -927,7 +943,7 @@ describe('shoppingRepo', () => {
     await dietRepo.generateWeek(profile, START, TARGETS)
     const list = await shoppingRepo.build(START)
 
-    expect(list.weekStart).toBe(startOfIsoWeek(START))
+    expect(list.weekStart).toBe(startOfWeek(START))
     expect(list.items.length).toBeGreaterThan(0)
     expect(list.pantryItems.length).toBeGreaterThan(0)
     expect(list.items.every((i) => i.totalG > 0)).toBe(true)
@@ -968,5 +984,212 @@ describe('shoppingRepo', () => {
     const second = await shoppingRepo.ensure(START)
     expect(first?.id).toBe(second?.id)
     expect(await db.shoppingLists.count()).toBe(1)
+  })
+
+  it('tydzień zakupowy zaczyna się w sobotę', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    await shoppingRepo.build(START)
+    // Wtorek trafia do listy z poprzedzającej go soboty, nie z poniedziałku.
+    const list = await shoppingRepo.forWeek('2026-08-04')
+    expect(list?.weekStart).toBe('2026-08-01')
+    // Piątek to jeszcze ten sam tydzień, kolejna sobota to już następny.
+    expect((await shoppingRepo.forWeek('2026-08-07'))?.weekStart).toBe('2026-08-01')
+    expect(await shoppingRepo.forWeek('2026-08-08')).toBeUndefined()
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Punkt wyjścia w cardio — warunek konieczny i progresja z logu
+// ════════════════════════════════════════════════════════════════════
+
+describe('bramka danych wejściowych planu', () => {
+  it('KRYTYCZNE: bez punktu wyjścia w bieganiu plan się nie tworzy', async () => {
+    const profile = await seedProfile({ runBaseline: undefined })
+    await expect(planRepo.generateAndSave(profile, START)).rejects.toThrow(MissingPlanInputsError)
+    // Odmowa musi być czysta: żadnego planu ani sesji w bazie.
+    expect(await db.trainingPlans.count()).toBe(0)
+    expect(await db.plannedSessions.count()).toBe(0)
+  })
+
+  it('bez liczby długości basenu plan też się nie tworzy', async () => {
+    const profile = await seedProfile({
+      equipment: ['gym', 'dumbbells', 'home', 'running', 'pool'],
+      swimBaseline: undefined,
+    })
+    await expect(planRepo.generateAndSave(profile, START)).rejects.toThrow(MissingPlanInputsError)
+  })
+
+  it('wymaga tylko tych dyscyplin, które użytkowniczka zgłosiła', async () => {
+    // Sam dom i hantle — pytanie o tempo biegu byłoby absurdem.
+    const profile = await seedProfile({
+      equipment: ['home', 'dumbbells'],
+      runBaseline: undefined,
+      swimBaseline: undefined,
+    })
+    const result = await planRepo.generateAndSave(profile, START)
+    expect(result.plan.weeks).toBe(DEFAULT_PLAN_WEEKS)
+  })
+
+  it('resyncPlan zostawia plan w spokoju, gdy dane wejściowe zniknęły', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, START)
+    const before = (await planRepo.sessionsForWeek(plan.id, 1)).map((s) =>
+      JSON.stringify(s.payload),
+    )
+
+    const broken = await profileRepo.patch({ runBaseline: undefined })
+    expect(await resyncPlan(broken as Profile, START)).toBeNull()
+
+    const after = (await planRepo.sessionsForWeek(plan.id, 1)).map((s) => JSON.stringify(s.payload))
+    expect(after).toEqual(before)
+  })
+})
+
+describe('plan na dwa tygodnie z odbytych treningów', () => {
+  it('domyślny horyzont to dwa tygodnie', async () => {
+    const profile = await seedProfile()
+    const result = await planRepo.generateAndSave(profile, START)
+    expect(result.plan.weeks).toBe(2)
+    expect(result.sessionCount).toBe(2 * 7)
+  })
+
+  it('KRYTYCZNE: rytm 3 + 1 biegnie dalej przez kolejne dwutygodniowe plany', async () => {
+    // Regresja: przesunięcie liczone z pozycji w POPRZEDNIM planie dawało zero
+    // po jego zakończeniu, więc każdy nowy plan startował od akumulacji,
+    // a deload nie wypadał nigdy.
+    const profile = await seedProfile()
+    await planRepo.generateAndSave(profile, START)
+
+    const second = await planRepo.generateAndSave(profile, addDays(START, 14))
+    expect(second.blockOffsetWeeks).toBe(2)
+    expect((await planRepo.sessionsForWeek(second.plan.id, 0))[0]?.phase).toBe('accumulation')
+    // Czwarty tydzień treningu, licząc od początku, jest deloadem.
+    expect((await planRepo.sessionsForWeek(second.plan.id, 1))[0]?.phase).toBe('deload')
+
+    // Trzeci plan otwiera nowy blok akumulacji.
+    const third = await planRepo.generateAndSave(profile, addDays(START, 28))
+    expect(third.blockOffsetWeeks).toBe(0)
+    expect((await planRepo.sessionsForWeek(third.plan.id, 0))[0]?.phase).toBe('accumulation')
+  })
+
+  it('dystans biegu bierze się z najdłuższej odbytej sesji', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, START)
+    const run = (await planRepo.sessionsForWeek(plan.id, 0)).find((s) => s.type === 'run')
+    expect(run, 'plan nie zawiera biegu').toBeDefined()
+
+    // 9 km w 54 min = 6:00/km, wyraźnie więcej niż 6 km z profilu.
+    await sessionLogRepo.recordCardio(
+      { plannedSessionId: run!.id, date: run!.date, type: 'run', status: 'done' },
+      { distanceM: 9000, durationSec: 54 * 60 },
+    )
+
+    const next = await planRepo.generateAndSave(profile, addDays(START, 14))
+    expect(next.cardioFromLogs.run?.distanceM).toBe(9000)
+    // Tempo nie może się cofnąć poniżej deklarowanego: bieg spokojny jest
+    // z definicji wolniejszy, więc przyjęcie go dokładałoby pół minuty
+    // przy każdym odnowieniu planu.
+    expect(next.cardioFromLogs.run?.paceSecPerKm).toBe(330)
+
+    const nextRun = (await planRepo.sessionsForWeek(next.plan.id, 0)).find(
+      (s) => s.payload.kind === 'run',
+    )
+    expect((nextRun?.payload as RunPayload).distanceM).toBeGreaterThan(6000)
+  })
+
+  it('pominięta sesja nie podnosi punktu wyjścia', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, START)
+    const run = (await planRepo.sessionsForWeek(plan.id, 0)).find((s) => s.type === 'run')
+
+    await sessionLogRepo.recordCardio(
+      { plannedSessionId: run!.id, date: run!.date, type: 'run', status: 'skipped' },
+      { distanceM: 20000, durationSec: 60 * 60 },
+    )
+
+    const next = await planRepo.generateAndSave(profile, addDays(START, 14))
+    expect(next.cardioFromLogs.run).toBeUndefined()
+  })
+
+  it('słabsza sesja nie obniża punktu wyjścia', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, START)
+    const run = (await planRepo.sessionsForWeek(plan.id, 0)).find((s) => s.type === 'run')
+
+    // 3 km zamiast 6 km z profilu — jedna gorsza sesja nie jest nową formą.
+    await sessionLogRepo.recordCardio(
+      { plannedSessionId: run!.id, date: run!.date, type: 'run', status: 'done' },
+      { distanceM: 3000, durationSec: 21 * 60 },
+    )
+
+    const next = await planRepo.generateAndSave(profile, addDays(START, 14))
+    expect(next.cardioFromLogs.run).toBeUndefined()
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Obwody ciała
+// ════════════════════════════════════════════════════════════════════
+
+describe('bodyMeasurementRepo', () => {
+  it('trzyma jeden pomiar na dzień', async () => {
+    await bodyMeasurementRepo.upsert('2026-08-01', { waistCm: 78 })
+    await bodyMeasurementRepo.upsert('2026-08-01', { waistCm: 77.5, hipsCm: 100 })
+
+    const all = await bodyMeasurementRepo.all()
+    expect(all).toHaveLength(1)
+    expect(all[0]?.waistCm).toBe(77.5)
+    expect(all[0]?.hipsCm).toBe(100)
+  })
+
+  it('nadpisanie czyści miarę pominiętą w formularzu', async () => {
+    // Bez tego omyłkowego wpisu nie dałoby się skasować, tylko zmienić.
+    await bodyMeasurementRepo.upsert('2026-08-01', { waistCm: 78, armCm: 30 })
+    await bodyMeasurementRepo.upsert('2026-08-01', { waistCm: 78 })
+
+    expect((await bodyMeasurementRepo.onDate('2026-08-01'))?.armCm).toBeUndefined()
+  })
+
+  it('odrzuca pusty pomiar', async () => {
+    await expect(bodyMeasurementRepo.upsert('2026-08-01', {})).rejects.toThrow(RangeError)
+    await expect(bodyMeasurementRepo.upsert('2026-08-01', { waistCm: null })).rejects.toThrow(
+      RangeError,
+    )
+    expect(await bodyMeasurementRepo.all()).toHaveLength(0)
+  })
+
+  it('odrzuca niedodatni obwód', async () => {
+    await expect(bodyMeasurementRepo.upsert('2026-08-01', { waistCm: 0 })).rejects.toThrow(
+      RangeError,
+    )
+  })
+
+  it('usuwa miękko — rekord zostaje w bazie', async () => {
+    const entry = await bodyMeasurementRepo.upsert('2026-08-01', { waistCm: 78 })
+    await bodyMeasurementRepo.softDelete(entry.id)
+    expect(await bodyMeasurementRepo.all()).toHaveLength(0)
+    expect(await db.bodyMeasurements.count()).toBe(1)
+  })
+
+  it('inRange wykrywa pomiar w tygodniu zaczynającym się w sobotę', async () => {
+    await bodyMeasurementRepo.upsert('2026-08-01', { waistCm: 78 }) // sobota
+    const weekStart = startOfWeek('2026-08-05') // środa → sobota 2026-08-01
+    expect(await bodyMeasurementRepo.inRange(weekStart, addDays(weekStart, 6))).toHaveLength(1)
+
+    const previousWeek = addDays(weekStart, -7)
+    expect(
+      await bodyMeasurementRepo.inRange(previousWeek, addDays(previousWeek, 6)),
+    ).toHaveLength(0)
+  })
+
+  it('sortuje po dacie, latest zwraca najnowszy', async () => {
+    await bodyMeasurementRepo.upsert('2026-08-08', { waistCm: 77 })
+    await bodyMeasurementRepo.upsert('2026-08-01', { waistCm: 78 })
+    expect((await bodyMeasurementRepo.all()).map((r) => r.date)).toEqual([
+      '2026-08-01',
+      '2026-08-08',
+    ])
+    expect((await bodyMeasurementRepo.latest())?.waistCm).toBe(77)
   })
 })

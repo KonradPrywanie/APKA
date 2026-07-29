@@ -14,6 +14,7 @@ import {
   PREP_STYLE_LABELS,
   WEEKDAY_LABELS,
 } from '@/lib/labels'
+import { formatDistance, formatPace, pl } from '@/lib/format'
 import { Badge, Button, Callout, Card, SectionTitle, Spinner, Stat } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { useTargets } from '../shared/useTargets'
@@ -38,11 +39,22 @@ export function ProfileScreen({ profile }: { profile: Profile }) {
       />
 
       <Card>
-        <SectionTitle hint="Liczone z trendu masy, nie z ostatniego pomiaru.">
+        <SectionTitle hint="Liczone z masy odniesienia z profilu. Codzienne ważenie zasila trend i wykresy, ale nie zmienia celu — masę odniesienia przestawia się tu, przyciskiem „Zmień”.">
           Wyliczenia
         </SectionTitle>
         <div className="grid grid-cols-2 gap-2">
-          <Stat label="Masa (trend)" value={state.currentWeightKg} unit="kg" />
+          <Stat
+            label="Masa odniesienia"
+            value={state.referenceWeightKg}
+            unit="kg"
+            hint="wejście do wyliczeń"
+          />
+          <Stat
+            label="Masa (trend)"
+            value={state.trendWeightKg ?? '—'}
+            unit={state.trendWeightKg !== null ? 'kg' : undefined}
+            hint={`${state.measurementCount} pomiar(ów)`}
+          />
           <Stat
             label="BMI"
             value={targets.bmi}
@@ -54,12 +66,27 @@ export function ProfileScreen({ profile }: { profile: Profile }) {
             unit="kcal"
             hint={targets.bmrFormula === 'katch' ? 'Katch-McArdle' : 'Mifflin-St Jeor'}
           />
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <Stat label="TDEE szacowany" value={targets.tdee} unit="kcal" />
           <Stat
-            label={state.adaptive ? 'TDEE realny' : 'TDEE szacowany'}
-            value={targets.tdee}
-            unit="kcal"
+            label="TDEE z danych"
+            value={state.adaptive?.tdee ?? '—'}
+            unit={state.adaptive ? 'kcal' : undefined}
+            hint="informacyjnie"
           />
         </div>
+        {state.trendWeightKg !== null &&
+          Math.abs(state.trendWeightKg - state.referenceWeightKg) >= 2 && (
+            <div className="mt-3">
+              <Callout title="Trend odjechał od masy odniesienia">
+                Trend to {pl(state.trendWeightKg)} kg, a wyliczenia stoją na{' '}
+                {pl(state.referenceWeightKg)} kg. To nie błąd — tak działa stabilny cel. Gdy
+                różnica robi się istotna, przestaw masę odniesienia przyciskiem „Zmień";
+                jadłospis przeliczy się raz.
+              </Callout>
+            </div>
+          )}
         <div className="mt-2 grid grid-cols-4 gap-2">
           <Stat label="Cel" value={targets.kcal} unit="kcal" />
           <Stat label="Białko" value={targets.macros.proteinG} unit="g" />
@@ -125,6 +152,26 @@ export function ProfileScreen({ profile }: { profile: Profile }) {
             label="Sprzęt"
             value={profile.equipment.map((e) => EQUIPMENT_LABELS[e]).join(', ') || '—'}
           />
+          {profile.equipment.includes('running') && (
+            <Row
+              label="Punkt wyjścia — bieg"
+              value={
+                profile.runBaseline
+                  ? `${formatDistance(profile.runBaseline.distanceM)} @ ${formatPace(profile.runBaseline.paceSecPerKm)}/km`
+                  : 'brak — plan się nie utworzy'
+              }
+            />
+          )}
+          {profile.equipment.includes('pool') && (
+            <Row
+              label="Punkt wyjścia — basen"
+              value={
+                profile.swimBaseline
+                  ? `${profile.swimBaseline.laps} × ${profile.swimBaseline.poolLengthM} m`
+                  : 'brak — plan się nie utworzy'
+              }
+            />
+          )}
           {profile.eventDate && <Row label="Data zawodów" value={profile.eventDate} />}
         </dl>
         {profile.injuries.length > 0 && (

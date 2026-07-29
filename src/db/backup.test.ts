@@ -18,7 +18,9 @@ import {
 } from './backup'
 import { cardioCsv, mealLogCsv, setLogCsv, toCsv, weightCsv } from './csvExport'
 
-const START = '2026-08-03'
+// Sobota — pierwszy dzień tygodnia aplikacji, więc plan nie ma częściowego
+// pierwszego tygodnia i liczba sesji jest wielokrotnością siódemki.
+const START = '2026-08-01'
 const TARGETS = macros({ kcal: 2207, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
 
 async function seedProfile(): Promise<Profile> {
@@ -35,6 +37,9 @@ async function seedProfile(): Promise<Profile> {
     availableDays: [1, 2, 4, 5],
     emphasis: 'balanced',
     sessionMinutes: 60,
+    // Bieganie w sprzęcie ⇒ punkt wyjścia jest wymagany, inaczej
+    // `generateAndSave` odmawia (patrz `missingPlanInputs`).
+    runBaseline: { distanceM: 6000, paceSecPerKm: 330 },
     diet: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
     cooking: { weekdayMinutes: 45, prepStyle: 'daily' },
     injuries: [],

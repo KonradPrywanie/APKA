@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import type { CardioLog, MealLog, SessionLog, SessionStatus, SessionType, SetLog } from '../types'
+import type {
+  BodyMeasurement,
+  BodyMetric,
+  CardioLog,
+  MealLog,
+  SessionLog,
+  SessionStatus,
+  SessionType,
+  SetLog,
+} from '../types'
 import {
   adherence,
+  bodyMetricSeries,
   dailyKcal,
+  measuredMetrics,
   weeklyDistance,
   weeklyVolume,
   withinRange,
@@ -123,8 +134,9 @@ describe('withinRange', () => {
 })
 
 describe('weeklyVolume', () => {
-  it('sumuje ciężar × powtórzenia w tygodniach ISO', () => {
-    // 2026-08-05 to środa, 2026-08-07 piątek — ten sam tydzień (od 2026-08-03).
+  it('sumuje ciężar × powtórzenia w tygodniach od soboty', () => {
+    // 2026-08-05 to środa, 2026-08-07 piątek — ten sam tydzień (od soboty
+    // 2026-08-01). Piątek jest OSTATNIM dniem tygodnia, nie przedostatnim.
     const logs = [log('l1', '2026-08-05'), log('l2', '2026-08-07')]
     const sets = [
       set('l1', 'bench-press', 8, 80),
@@ -134,7 +146,7 @@ describe('weeklyVolume', () => {
 
     const weeks = weeklyVolume(logs, sets)
     expect(weeks).toHaveLength(1)
-    expect(weeks[0]?.weekStart).toBe('2026-08-03')
+    expect(weeks[0]?.weekStart).toBe('2026-08-01')
     expect(weeks[0]?.volumeKg).toBe(8 * 80 * 2 + 5 * 100)
     expect(weeks[0]?.sets).toBe(3)
     expect(weeks[0]?.sessions).toBe(2)
@@ -147,10 +159,10 @@ describe('weeklyVolume', () => {
 
     const weeks = weeklyVolume(logs, sets)
     expect(weeks.map((w) => w.weekStart)).toEqual([
-      '2026-08-03',
-      '2026-08-10',
-      '2026-08-17',
-      '2026-08-24',
+      '2026-08-01',
+      '2026-08-08',
+      '2026-08-15',
+      '2026-08-22',
     ])
     expect(weeks[1]?.volumeKg).toBe(0)
     expect(weeks[1]?.sessions).toBe(0)
@@ -184,7 +196,8 @@ describe('weeklyVolume', () => {
   it('oznacza tygodnie deloadu przekazane z planu', () => {
     const logs = [log('l1', '2026-08-03'), log('l2', '2026-08-10')]
     const sets = [set('l1', 'bench-press', 8, 80), set('l2', 'bench-press', 8, 70)]
-    const weeks = weeklyVolume(logs, sets, new Set(['2026-08-10']))
+    // Tygodnie deloadu przychodzą z planu, więc też są datowane sobotą.
+    const weeks = weeklyVolume(logs, sets, new Set(['2026-08-08']))
     expect(weeks[0]?.isDeload).toBe(false)
     expect(weeks[1]?.isDeload).toBe(true)
   })
@@ -192,6 +205,94 @@ describe('weeklyVolume', () => {
   it('brak danych daje pustą listę, nie wyjątek', () => {
     expect(weeklyVolume([], [])).toEqual([])
     expect(weeklyVolume([log('l1', '2026-08-03', 'skipped')], [])).toEqual([])
+  })
+})
+
+describe('bodyMetricSeries', () => {
+  const ALL_METRICS: readonly BodyMetric[] = [
+    'waistCm',
+    'hipsCm',
+    'chestCm',
+    'thighCm',
+    'armCm',
+  ]
+
+  function measurement(
+    date: string,
+    values: Partial<Record<BodyMetric, number>>,
+    deleted = false,
+  ): BodyMeasurement {
+    return {
+      id: `m-${date}`,
+      date,
+      ...values,
+      createdAt: NOW,
+      updatedAt: NOW,
+      deletedAt: deleted ? NOW : null,
+    }
+  }
+
+  it('sortuje po dacie i liczy zmianę od pierwszego do ostatniego pomiaru', () => {
+    const rows = [
+      measurement('2026-08-15', { waistCm: 77 }),
+      measurement('2026-08-01', { waistCm: 80 }),
+      measurement('2026-08-08', { waistCm: 78.5 }),
+    ]
+
+    const series = bodyMetricSeries(rows, 'waistCm')
+    expect(series.points.map((p) => p.date)).toEqual([
+      '2026-08-01',
+      '2026-08-08',
+      '2026-08-15',
+    ])
+    expect(series.first).toBe(80)
+    expect(series.last).toBe(77)
+    expect(series.changeCm).toBe(-3)
+  })
+
+  it('KRYTYCZNE: brakujące miary są pomijane, nie zerowane', () => {
+    // „Nie mierzyłam talii" to nie „mam zero centymetrów w pasie" — dokładnie
+    // ta sama zasada, co przy dniach bez zalogowanych kalorii.
+    const rows = [
+      measurement('2026-08-01', { waistCm: 80, hipsCm: 100 }),
+      measurement('2026-08-08', { hipsCm: 99 }),
+    ]
+
+    const waist = bodyMetricSeries(rows, 'waistCm')
+    expect(waist.points).toHaveLength(1)
+    expect(waist.points.map((p) => p.valueCm)).toEqual([80])
+    // Jeden punkt to brak zmiany, nie zmiana o 80 cm.
+    expect(waist.changeCm).toBe(0)
+
+    expect(bodyMetricSeries(rows, 'hipsCm').points).toHaveLength(2)
+  })
+
+  it('pomija wpisy usunięte miękko', () => {
+    const rows = [
+      measurement('2026-08-01', { waistCm: 80 }),
+      measurement('2026-08-08', { waistCm: 60 }, true),
+    ]
+    const series = bodyMetricSeries(rows, 'waistCm')
+    expect(series.points).toHaveLength(1)
+    expect(series.last).toBe(80)
+  })
+
+  it('brak danych daje puste punkty i null-e, nie wyjątek', () => {
+    const series = bodyMetricSeries([], 'waistCm')
+    expect(series.points).toEqual([])
+    expect(series.first).toBeNull()
+    expect(series.last).toBeNull()
+    expect(series.changeCm).toBeNull()
+  })
+
+  it('measuredMetrics zwraca tylko miary z pomiarami, w zadanej kolejności', () => {
+    const rows = [
+      measurement('2026-08-01', { hipsCm: 100 }),
+      measurement('2026-08-08', { waistCm: 78 }),
+      measurement('2026-08-15', { armCm: 30 }, true), // usunięty nie liczy się
+    ]
+    expect(measuredMetrics(rows, ALL_METRICS)).toEqual(['waistCm', 'hipsCm'])
+    expect(measuredMetrics([], ALL_METRICS)).toEqual([])
   })
 })
 
@@ -207,7 +308,7 @@ describe('weeklyDistance', () => {
     const weeks = weeklyDistance(logs, entries)
     expect(weeks).toHaveLength(1)
     expect(weeks[0]).toMatchObject({
-      weekStart: '2026-08-03',
+      weekStart: '2026-08-01',
       runM: 6000,
       swimM: 1200,
       walkM: 4500,

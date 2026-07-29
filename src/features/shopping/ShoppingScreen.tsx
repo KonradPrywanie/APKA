@@ -3,16 +3,17 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { ShoppingItem } from '@/domain/types'
 import { groupByCategory } from '@/domain/shopping/aggregate'
 import { formatAmount } from '@/domain/shopping/units'
-import { addDays, startOfIsoWeek, todayIso } from '@/domain/dates'
+import { addDays, startOfWeek, todayIso } from '@/domain/dates'
 import { dietRepo } from '@/db/dietRepo'
 import { shoppingRepo } from '@/db/shoppingRepo'
 import { PRODUCTS_BY_ID } from '@/lib/catalog'
+import { formatDayMonth } from '@/lib/format'
 import { Badge, Button, Callout, Card, Checkbox, SectionTitle, Spinner } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 
 export function ShoppingScreen() {
   const [weekOffset, setWeekOffset] = useState(0)
-  const weekStart = startOfIsoWeek(addDays(todayIso(), weekOffset * 7))
+  const weekStart = startOfWeek(addDays(todayIso(), weekOffset * 7))
 
   const data = useLiveQuery(async () => {
     const [list, hasMeals] = await Promise.all([
@@ -24,7 +25,13 @@ export function ShoppingScreen() {
 
   if (!data) return <Spinner />
 
-  const weekLabel = `${weekStart} – ${addDays(weekStart, 6)}`
+  /**
+   * Tydzień zakupowy liczy się od SOBOTY do piątku — tak samo jak tydzień
+   * planu i jadłospisu. Nazwy dni są w etykiecie obok dat, bo sama para
+   * „1 sie – 7 sie" nie mówi, że lista otwiera się w weekend, a to decyduje
+   * o tym, kiedy trzeba pójść do sklepu.
+   */
+  const weekLabel = `sob ${formatDayMonth(weekStart)} – pt ${formatDayMonth(addDays(weekStart, 6))}`
 
   return (
     <Screen>

@@ -10,15 +10,96 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **431/431 testów** w 11 plikach, 3 przebiegi pod rząd |
+| `npm test` | ✅ **478/478 testów** w 11 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
-| `npm run build` | ✅ 487 kB JS (153 kB gzip) + osobny fragment 404 kB na wykresy |
+| `npm run build` | ✅ 502 kB JS (157 kB gzip) + osobny fragment 406 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
 | Podgląd planu (`scripts/planReport.ts`) | ✅ periodyzacja, cardio i izolacja poprawne |
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
+| **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 250 · `db/` 86 · renderowanie UI 27.
+Rozkład testów: `domain/` 282 · `db/` 122 · renderowanie UI 74.
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Zmiany 2026-07-29 (sesja szósta)
+
+- [x] **Punkt wyjścia w cardio jako WARUNEK, nie opcja** (`domain/training/planInputs.ts`).
+      Ekran startowy pyta teraz o trzy rzeczy: wagę, maksymalny dystans biegu
+      z tempem i maksymalną liczbę długości basenu. Bez nich `generateAndSave`
+      rzuca `MissingPlanInputsError`, a ekrany pokazują kartę „Brakuje danych
+      do planu" z linkiem do profilu — zamiast przycisku, który zawsze odmawia.
+      Powód: preset dla „przeciętnej początkującej" dawał plan wyglądający
+      wiarygodnie i policzony dla kogoś innego. Odmowa jest lepsza od takiego planu.
+      Pytamy TYLKO o dyscypliny obecne w sprzęcie — trening w domu nie wymaga tempa biegu.
+- [x] **Plan na DWA tygodnie** (`DEFAULT_PLAN_WEEKS` 12 → 2). Tygodnie od trzeciego
+      w górę i tak wynikały z logu (`applyWeekProgression`), więc dziesięć dalszych
+      było wydrukiem założeń: pokazywały liczby, o których aplikacja wiedziała,
+      że je zmieni. Rytm bloków 3 + 1 przeżywa krótszy plan dzięki poprawce
+      w `blockOffsetFor` — patrz niżej.
+- [x] **REGRESJA: przy dwutygodniowych planach deload nie wypadał NIGDY.**
+      `blockOffsetFor` czytał pozycję w poprzednim planie i zwracał zero, gdy ten
+      już się skończył, więc każde odnowienie startowało od pierwszego tygodnia
+      akumulacji. Teraz rytm liczy się z kalendarza: ile tygodni minęło od początku
+      poprzedniego planu plus jego własne przesunięcie. Naprawia też gubienie rytmu
+      po drugiej regeneracji w trakcie (stara wersja ignorowała `blockOffsetWeeks`
+      poprzednika).
+- [x] **Progresja cardio z odbytych sesji** (`achievedCardio`). Siła domykała pętlę
+      log → ciężary od początku, cardio nie miało odpowiednika: kolejny plan
+      powtarzał dystanse z profilu w nieskończoność. Teraz bierzemy najdłuższą
+      **odbytą** sesję z ostatnich 28 dni. Trzy reguły wyszły z rozumowania o danych:
+      - tylko `status === 'done'` — sesja pominięta nie jest dowodem formy,
+      - **tempo nie może się cofnąć poniżej deklarowanego**: bieg spokojny jest
+        z definicji o 30 s/km wolniejszy, więc przyjęcie go dokładałoby pół minuty
+        przy każdym odnowieniu i po kilku cyklach zjechałoby do marszu,
+      - pływanie odwraca `SWIM_SESSION_MULTIPLIER` (log zna sumę metrów z serii,
+        baza to dystans ciągiem); przełożenie jest spójne po obu stronach, więc
+        sesja wykonana zgodnie z planem daje bazę równą deklarowanej.
+- [x] **Ważenie nie wpływa na wyliczenia** (`useTargets`). Cel liczy się z masy
+      odniesienia z profilu; kolejne pomiary są historią. Wcześniej cel szedł za
+      trendem i po 14 dniach podmieniał TDEE na policzony z danych — brzmiało
+      precyzyjniej, niż działało: jadłospis i lista zakupów ruszały się po każdym
+      wejściu na wagę (kupione produkty przestawały pasować do planu, który je
+      zamówił), a dobowe ±1,5 kg udawało informację. Adaptacyjny TDEE jest nadal
+      liczony i pokazywany — **informacyjnie**, z jawnym „cel zostaje bez zmian".
+      Masa odniesienia jest teraz edytowalna w profilu: jedna świadoma zmiana
+      w kontrolowanym momencie zamiast dryfu.
+- [x] **Obwody ciała w centymetrach** (tabela `bodyMeasurements`, schemat v2).
+      Talia, biodra, klatka, udo, ramię — wszystkie opcjonalne, ale pusty wpis jest
+      odrzucany. Karta na ekranie „Dziś" rozwija formularz **w sobotę** z własną
+      zachętą, a w pozostałe dni pokazuje ostatni pomiar i schowany formularz:
+      kto w sobotę nie zdążył, musi mieć jak wpisać pomiar w niedzielę.
+      Nadpisanie wpisu **czyści** miary pominięte w formularzu — inaczej omyłkowej
+      wartości nie dałoby się skasować, tylko zmienić na inną.
+      Obwody są wyłącznie historią: nie wchodzą do kalorii ani do planu.
+- [x] **Obwody w historii statystyk** — `bodyMetricSeries` + wykres z przełącznikiem
+      miar. **Jedna miara na raz**, bo zwalidowana paleta ma trzy sloty kategorialne,
+      a miar jest pięć; poza tym talia i ramię różnią się o kilkadziesiąt centymetrów,
+      więc na jednej osi zmiana w ramieniu byłaby niewidoczna. Wszystkie miary są
+      w widoku tabelarycznym i w eksporcie CSV (`obwody-ciala.csv`).
+      Dni bez pomiaru są pomijane, nie zerowane — ta sama zasada, co przy kaloriach.
+- [x] **TYDZIEŃ ZACZYNA SIĘ W SOBOTĘ** (`WEEK_START_DAY`, `startOfWeek`,
+      `weekOrderIndex`). Jeden podział dla planu, jadłospisu, listy zakupów
+      i agregacji statystyk — „tydzień 2 planu" i „tydzień 2 zakupów" to ten sam
+      odcinek kalendarza. `startOfIsoWeek` usunięty, żeby nie dało się użyć
+      dwóch definicji tygodnia obok siebie.
+- [x] **Zakres dat przy numerach tygodni w zakładce Plan** (`planWeekRange`).
+      Przycisk pokazuje „Tydz. 2 / 1 sie – 7 sie", a pod przełącznikiem jest pełny
+      zapis z dniami tygodnia. Numer bez daty nie mówi, o który odcinek kalendarza
+      chodzi — a przy tygodniu sobotnio-piątkowym tym bardziej, bo to nie granica,
+      której ktokolwiek się domyśli.
+- [x] **REGRESJA wychwycona przez PODGLĄD, nie testy:** sesje w `PlanDraft.sessions`
+      wychodziły w kolejności ISO (poniedziałek pierwszy), więc sobota — pierwszy
+      dzień tygodnia — lądowała na końcu swojego tygodnia. Daty były poprawne,
+      kolejność nie. `sessionsForWeek` sortuje teraz po `weekOrderIndex`, a generator
+      iteruje rozkład w kolejności kalendarzowej. Dokładnie ten typ błędu, dla
+      którego `scripts/planReport.ts` istnieje.
+- [x] **Pierwsze uruchomienie UI w przeglądarce.** Przejście: ekran startowy →
+      walidacja braków → profil → generowanie planu → zakładka Plan → pomiary ciała
+      → Postępy → Dieta → Zakupy → Profil. Potwierdzone na żywo: tydzień sobotnio-
+      piątkowy w trzech zakładkach, zakresy dat na przyciskach tygodni, bieg 4,0 km
+      @ 6:30/km z podanego tempa 6:00, basen 750 m = 15×50 m z 14 długości.
 
 ---
 
@@ -156,21 +237,20 @@ Rozkład testów: `domain/` 250 · `db/` 86 · renderowanie UI 27.
 
 ---
 
-## 🔜 Następny krok — uruchomienie na urządzeniu, potem baza danych
+## 🔜 Następny krok — telefon, potem baza danych
 
-Kod nie ma już otwartych dziur funkcjonalnych. Największa niepewność jest teraz
-poza kodem: **UI nigdy nie działało w przeglądarce**.
+Kod nie ma otwartych dziur funkcjonalnych, a UI zostało w końcu **przeklikane
+w przeglądarce na desktopie** (sesja szósta) — cały obieg od ekranu startowego
+do zakupów działa. Zostaje to, czego desktop nie sprawdzi.
 
-1. **Uruchom u siebie** — `npm --prefix "C:\AI\Claude\FitPlanner" run dev`, potem
-   `http://localhost:5173`. Jedno przejście przez aplikację może wywrócić założenia
-   o układzie, zanim dopiszemy kolejne ekrany. Szczególnie do sprawdzenia:
-   **pasek nawigacji ma teraz 6 zakładek** i na 375 px może być ciasny.
-2. **Test na telefonie** — `npm run dev -- --host`, wejście po LAN. Uwaga: przez HTTP
-   service worker się nie zarejestruje, więc tryb offline i instalacja PWA wymagają
-   HTTPS (tunel albo hosting).
-3. **Rozbudowa bazy** — produkty 31 → 150–250, przepisy 18 → 60–80. Praca odtwórcza,
+1. **Test na telefonie** — `npm run dev -- --host`, wejście po LAN. Do sprawdzenia
+   przede wszystkim **przełącznik tygodni w zakładce Plan na 375 px**: przyciski
+   mają teraz dwa wiersze (numer + zakres dat) i są szersze niż przed zmianą.
+   Uwaga: przez HTTP service worker się nie zarejestruje, więc tryb offline
+   i instalacja PWA wymagają HTTPS (tunel albo hosting).
+2. **Rozbudowa bazy** — produkty 31 → 150–250, przepisy 18 → 60–80. Praca odtwórcza,
    ale to ona decyduje, czy aplikacja da się używać dłużej niż dwa tygodnie.
-4. **Materiały wizualne do ćwiczeń** — wybór licencji: free-exercise-db (domena
+3. **Materiały wizualne do ćwiczeń** — wybór licencji: free-exercise-db (domena
    publiczna) albo wger (CC-BY-SA, czyli atrybucja + share-alike).
 
 ---
@@ -338,6 +418,15 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-29 | Dni bez wpisu pomijane na wykresie kalorii | „nie zalogowałem" ≠ „zjadłem zero"; zerowanie fałszowałoby obraz diety |
 | 2026-07-29 | Dystanse obok siebie, nie w stosie | suma km biegu i m pływania nie jest sensowną liczbą |
 | 2026-07-29 | Recharts ładowany leniwie | ~400 kB, tyle co reszta aplikacji, potrzebny na 1 z 6 ekranów |
+| 2026-07-29 | Tydzień od soboty, nie od poniedziałku | sobota to dzień pomiarów i zakupów; tydzień ISO rozcinałby listę zakupów na pół |
+| 2026-07-29 | Plan na 2 tygodnie, nie 12 | dalsze tygodnie i tak wynikały z logu — były wydrukiem założeń, nie planem |
+| 2026-07-29 | Rytm bloków liczony z kalendarza, nie z pozycji w poprzednim planie | przy 2-tygodniowych planach stara wersja nie dawała deloadu nigdy |
+| 2026-07-29 | Brak punktu wyjścia w cardio = odmowa generowania | plan z presetu wygląda wiarygodnie i dotyczy kogoś innego |
+| 2026-07-29 | Tempo biegu z logu nigdy poniżej deklarowanego | bieg spokojny jest o 30 s/km wolniejszy — inaczej baza dryfuje w dół co odnowienie |
+| 2026-07-29 | Cel kaloryczny z masy odniesienia, nie z trendu | jadłospis i lista zakupów nie mogą się ruszać po każdym wejściu na wagę |
+| 2026-07-29 | Adaptacyjny TDEE tylko informacyjnie | cenna informacja, ale nie wolno jej przestawiać celu za plecami użytkowniczki |
+| 2026-07-29 | Obwody w osobnej tabeli, nie w `weightEntries` | waga codziennie, obwody raz w tygodniu; wspólna tabela to puste kolumny i zepsuty wykres masy |
+| 2026-07-29 | Jedna miara obwodu na wykresie, wybierana zakładką | paleta ma 3 sloty przy 5 miarach, a talia i ramię nie mieszczą się na jednej osi |
 
 ## Znane długi techniczne
 
@@ -364,13 +453,12 @@ Wszystkie trzy dziury funkcjonalne z poprzedniej listy zostały naprawione:
 - **Ścieżka wegańska z wykluczeniem glutenu i soi nie ma rozwiązania** — solver
   poprawnie zwraca `null` i UI to komunikuje, ale ta kombinacja jest praktycznie
   nieużywalna do czasu rozbudowy bazy.
-- **UI nie było uruchomione w przeglądarce.** Polityka środowiska blokuje panel
-  przeglądarki dla localhost. Zamiast tego 21 testów renderowania montuje prawdziwy
-  `App` na podstawionym IndexedDB i sprawdza każdy ekran. To wyłapuje błędy hooków,
-  brakujące propsy i wyjątki w renderze — **nie wyłapuje** wyglądu, układu na wąskim
-  ekranie, zachowania gestów, działania service workera ani tego, czy pobieranie
-  plików faktycznie startuje (`downloadText` dotyka DOM i nie jest testowany).
-  Test na realnym telefonie jest nadal potrzebny.
+- **UI nie było uruchomione na TELEFONIE.** Desktopowa przeglądarka jest już
+  odhaczona (sesja szósta), a 74 testy renderowania montują prawdziwy `App`
+  na podstawionym IndexedDB. To razem wyłapuje błędy hooków, brakujące propsy,
+  wyjątki w renderze i treść ekranów — **nie wyłapuje** układu na 375 px,
+  zachowania gestów, działania service workera ani tego, czy pobieranie plików
+  faktycznie startuje (`downloadText` dotyka DOM i nie jest testowany).
 - ~~Pasek nawigacji ma 6 zakładek~~ — rozwiązane: **Postępy przeniesione pod
   przycisk na ekranie Profil**, pasek ma 5 zakładek. Postępy to ekran, do którego
   zagląda się raz na jakiś czas, nie codziennie jak „Dziś" czy „Dieta".

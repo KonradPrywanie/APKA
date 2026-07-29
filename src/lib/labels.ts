@@ -1,6 +1,7 @@
 import type {
   ActivityLevel,
   Allergen,
+  BodyMetric,
   DietStyle,
   Equipment,
   Experience,
@@ -108,6 +109,23 @@ export const SWIM_STROKE_LABELS: Record<SwimStroke, string> = {
   backstroke: 'Grzbietowy',
   butterfly: 'Delfin',
   any: 'Dowolny / mieszany',
+}
+
+export const BODY_METRIC_LABELS: Record<BodyMetric, string> = {
+  waistCm: 'Talia',
+  hipsCm: 'Biodra',
+  chestCm: 'Klatka',
+  thighCm: 'Udo',
+  armCm: 'Ramię',
+}
+
+/** Gdzie dokładnie mierzyć — bez tego dwa pomiary tego samego obwodu nie są porównywalne. */
+export const BODY_METRIC_HINTS: Record<BodyMetric, string> = {
+  waistCm: 'W najwęższym miejscu, na wydechu, bez wciągania brzucha',
+  hipsCm: 'W najszerszym miejscu pośladków',
+  chestCm: 'Pod pachami, na wysokości brodawek',
+  thighCm: 'Najgrubsze miejsce, zawsze ta sama noga',
+  armCm: 'Środek bicepsa przy opuszczonej, rozluźnionej ręce',
 }
 
 export const MEAL_SLOT_LABELS: Record<MealSlot, string> = {

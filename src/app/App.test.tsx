@@ -14,10 +14,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { Profile } from '@/domain/types'
 import { macros } from '@/domain/calc/macros'
-import { addDays, startOfIsoWeek, todayIso } from '@/domain/dates'
+import { addDays, isoWeekday, startOfWeek, todayIso } from '@/domain/dates'
 import { sessionTitle } from '@/lib/format'
 import { db } from '@/db/db'
-import { profileRepo, sessionLogRepo, weightRepo } from '@/db/repositories'
+import { bodyMeasurementRepo, profileRepo, sessionLogRepo, weightRepo } from '@/db/repositories'
 import { planRepo } from '@/db/planRepo'
 import { dietRepo } from '@/db/dietRepo'
 import { shoppingRepo } from '@/db/shoppingRepo'
@@ -48,6 +48,10 @@ async function seedProfile(): Promise<Profile> {
     availableDays: [1, 2, 3, 4, 5, 6, 7],
     emphasis: 'balanced',
     sessionMinutes: 60,
+    // Bieganie jest w sprzęcie, więc punkt wyjścia jest WYMAGANY — bez niego
+    // plan się nie generuje (patrz `missingPlanInputs`). Basenu tu nie ma,
+    // więc `swimBaseline` zostaje pusty i to jest poprawny stan.
+    runBaseline: { distanceM: 6000, paceSecPerKm: 330 },
     diet: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
     cooking: { weekdayMinutes: 45, prepStyle: 'daily' },
     injuries: [],
@@ -87,22 +91,44 @@ describe('bez profilu', () => {
     expect(screen.getByText('Ile teraz ważysz?')).toBeDefined()
   })
 
-  it('pyta TYLKO o wagę — reszta jest z presetu', async () => {
+  it('pyta o wagę i o punkt wyjścia w cardio — reszta jest z presetu', async () => {
     renderAt('/')
     await screen.findByText('Ile teraz ważysz?')
 
     expect(screen.getByText('Reszta jest już ustawiona')).toBeDefined()
-    // Jedno pole liczbowe: waga.
-    expect(screen.getAllByRole('spinbutton')).toHaveLength(1)
-    // Bez wagi nie da się ruszyć dalej.
-    expect(screen.getByRole('button', { name: 'Zaczynamy' })).toHaveProperty('disabled', true)
+    expect(screen.getByText('Ile maksymalnie biegasz?')).toBeDefined()
+    expect(screen.getByText('Ile maksymalnie przepływasz?')).toBeDefined()
+    // Pięć pól: waga, dystans, minuty i sekundy tempa, długości basenu.
+    expect(screen.getAllByRole('spinbutton')).toHaveLength(5)
   })
 
-  it('KRYTYCZNE: waga trafia do profilu I do pomiarów', async () => {
+  it('KRYTYCZNE: bez danych cardio nie da się zacząć', async () => {
+    // Preset nie zawiera punktu wyjścia w bieganiu ani pływaniu, a plan bez
+    // nich się nie utworzy — więc nie wolno pozwolić wystartować z pustymi.
     renderAt('/')
     await screen.findByText('Ile teraz ważysz?')
 
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '64.5' } })
+    expect(screen.getByRole('button', { name: 'Zaczynamy' })).toHaveProperty('disabled', true)
+
+    // Sama waga to za mało.
+    fireEvent.change(screen.getAllByRole('spinbutton')[0] as HTMLElement, {
+      target: { value: '64.5' },
+    })
+    expect(screen.getByRole('button', { name: 'Zaczynamy' })).toHaveProperty('disabled', true)
+    expect(screen.getByText(/Brakuje: dystans biegu i tempo/)).toBeDefined()
+  })
+
+  it('KRYTYCZNE: waga trafia do profilu I do pomiarów, cardio do profilu', async () => {
+    renderAt('/')
+    await screen.findByText('Ile teraz ważysz?')
+
+    const [weight, runKm, paceMin, paceSec, laps] = screen.getAllByRole('spinbutton')
+    fireEvent.change(weight as HTMLElement, { target: { value: '64.5' } })
+    fireEvent.change(runKm as HTMLElement, { target: { value: '4' } })
+    fireEvent.change(paceMin as HTMLElement, { target: { value: '6' } })
+    fireEvent.change(paceSec as HTMLElement, { target: { value: '30' } })
+    fireEvent.change(laps as HTMLElement, { target: { value: '16' } })
+
     fireEvent.click(screen.getByRole('button', { name: 'Zaczynamy' }))
 
     await waitFor(async () => {
@@ -111,10 +137,12 @@ describe('bez profilu', () => {
       expect(profile?.startWeightKg).toBe(64.5)
       expect(profile?.goal).toBe('cut')
       expect(profile?.emphasis).toBe('lowerBody')
+      // Punkt wyjścia w formie, jakiej oczekuje generator: metry i sekundy.
+      expect(profile?.runBaseline).toEqual({ distanceM: 4000, paceSecPerKm: 390 })
+      expect(profile?.swimBaseline).toEqual({ laps: 16, poolLengthM: 25, stroke: 'any' })
     })
 
-    // Bez wpisu w pomiarach wykres masy startowałby pusty, a adaptacyjny
-    // TDEE nie miałby od czego liczyć.
+    // Bez wpisu w pomiarach wykres masy startowałby pusty.
     const entries = await weightRepo.all()
     expect(entries).toHaveLength(1)
     expect(entries[0]?.weightKg).toBe(64.5)
@@ -163,7 +191,7 @@ describe('ekran Dziś', () => {
    * inny tydzień planu w zależności od dnia tygodnia, w którym testy biegną —
    * i test raz przechodziłby, raz nie.
    */
-  const isoWeeksAgo = (weeks: number) => addDays(startOfIsoWeek(todayIso()), -7 * weeks)
+  const isoWeeksAgo = (weeks: number) => addDays(startOfWeek(todayIso()), -7 * weeks)
 
   it('KRYTYCZNE: gdy plan się wyczerpał, proponuje odnowienie', async () => {
     // Regresja: plan po ostatnim tygodniu kończył się w ciszy — sekcja
@@ -174,7 +202,7 @@ describe('ekran Dziś', () => {
     renderAt('/')
 
     expect(await screen.findByText('Plan się zakończył')).toBeDefined()
-    expect(screen.getByText('Odnów plan na kolejne 12 tygodni')).toBeDefined()
+    expect(screen.getByText('Odnów plan na kolejne 2 tygodnie')).toBeDefined()
   })
 
   it('w ostatnim tygodniu planu proponuje odnowienie zawczasu', async () => {
@@ -198,7 +226,7 @@ describe('ekran Dziś', () => {
 
   it('pokazuje posiłki i pozostałe kalorie, gdy jadłospis istnieje', async () => {
     const profile = await seedProfile()
-    await dietRepo.generateWeek(profile, startOfIsoWeek(todayIso()), TARGETS)
+    await dietRepo.generateWeek(profile, startOfWeek(todayIso()), TARGETS)
     renderAt('/')
 
     expect(await screen.findByText('Pozostało dziś')).toBeDefined()
@@ -210,10 +238,10 @@ describe('ekran Dziś', () => {
     expect(screen.getAllByText('Zjadłem')).toHaveLength(4)
   })
 
-  it('informuje, że wydatek jest jeszcze szacowany, dopóki brak danych', async () => {
+  it('informuje, że realnego wydatku jeszcze nie policzy', async () => {
     await seedProfile()
     renderAt('/')
-    expect(await screen.findByText('Wydatek jest jeszcze szacowany')).toBeDefined()
+    expect(await screen.findByText('Realnego wydatku jeszcze nie policzymy')).toBeDefined()
     expect(screen.getByText('TDEE szacowany')).toBeDefined()
   })
 
@@ -225,6 +253,65 @@ describe('ekran Dziś', () => {
     expect(await screen.findByText('Masa ciała')).toBeDefined()
     expect(screen.getByText('79.4')).toBeDefined()
     expect(screen.getByText('1 pomiar(ów)')).toBeDefined()
+  })
+
+  it('KRYTYCZNE: kolejne ważenia nie zmieniają celu kalorycznego', async () => {
+    // Cel liczy się z masy odniesienia z profilu. Gdyby szedł za trendem,
+    // jadłospis i lista zakupów zmieniałyby się po każdym wejściu na wagę.
+    const profile = await seedProfile()
+    await weightRepo.upsert(addDays(todayIso(), -1), profile.startWeightKg)
+
+    const { unmount } = renderAt('/')
+    const before = (await screen.findByText('Cel')).closest('div')?.textContent
+    expect(before).toMatch(/kcal/)
+    unmount()
+
+    // Trzy kilogramy w dół w kolejnym ważeniu.
+    await weightRepo.upsert(todayIso(), profile.startWeightKg - 3)
+
+    renderAt('/')
+    const after = (await screen.findByText('Cel')).closest('div')?.textContent
+    expect(after).toBe(before)
+  })
+
+  it('w sobotę pyta o obwody ciała, w inne dni pokazuje kartę zwiniętą', async () => {
+    await seedProfile()
+    renderAt('/')
+
+    expect(await screen.findByText('Pomiary ciała')).toBeDefined()
+
+    if (isoWeekday(todayIso()) === 6) {
+      // Sobota: formularz otwarty od razu, bez klikania.
+      expect(screen.getByText('Dzisiaj sobota — czas na obwody')).toBeDefined()
+      expect(screen.getByText('Zapisz pomiar')).toBeDefined()
+    } else {
+      expect(screen.queryByText('Zapisz pomiar')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Dopisz pomiar' }))
+      expect(await screen.findByText('Zapisz pomiar')).toBeDefined()
+    }
+  })
+
+  it('KRYTYCZNE: zapisany obwód trafia do bazy z dzisiejszą datą', async () => {
+    await seedProfile()
+    renderAt('/')
+    await screen.findByText('Pomiary ciała')
+
+    if (isoWeekday(todayIso()) !== 6) {
+      fireEvent.click(screen.getByRole('button', { name: 'Dopisz pomiar' }))
+      await screen.findByText('Zapisz pomiar')
+    }
+
+    // Pierwsze pole obwodów to talia; pola wagi są w karcie powyżej.
+    const waist = screen.getByLabelText(/Talia/)
+    fireEvent.change(waist, { target: { value: '78.5' } })
+    fireEvent.click(screen.getByText('Zapisz pomiar'))
+
+    await waitFor(async () => {
+      const entry = await bodyMeasurementRepo.onDate(todayIso())
+      expect(entry?.waistCm).toBe(78.5)
+      // Puste pola są pomijane, nie zapisywane jako zero.
+      expect(entry?.hipsCm).toBeUndefined()
+    })
   })
 })
 
@@ -243,7 +330,30 @@ describe('ekran Plan', () => {
 
     expect(await screen.findByText(/Wersja 1 · 12 tygodni/)).toBeDefined()
     // Przyciski tygodni 1–12.
-    expect(screen.getByRole('button', { name: '12' })).toBeDefined()
+    expect(screen.getByRole('button', { name: /Tydzień 12/ })).toBeDefined()
+  })
+
+  it('KRYTYCZNE: przy numerze tygodnia jest jego zakres dat', async () => {
+    // Sam numer nie mówi, o który odcinek kalendarza chodzi — a tydzień
+    // zaczyna się w sobotę, czyli nie tam, gdzie odruchowo zakłada kalendarz.
+    const profile = await seedProfile()
+    // Start od początku tygodnia, żeby pierwszy tydzień nie był częściowy —
+    // plan zaczęty w środku tygodnia świadomie pomija dni sprzed startu.
+    const weekStart = startOfWeek(todayIso())
+    const { plan } = await planRepo.generateAndSave(profile, weekStart, { weeks: 2 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+
+    renderAt('/plan')
+    await screen.findByText(/Wersja 1 · 2 tygodni/)
+
+    // Zakres jest w nazwie dostępnej przycisku i w podpisie pod przełącznikiem.
+    const button = screen.getByRole('button', { name: /Tydzień 1:/ })
+    expect(button.textContent).toMatch(/–/)
+    expect(screen.getByText(/Tydzień 1 z 2:/)).toBeDefined()
+
+    // Pierwszy dzień tygodnia planu to sobota, także w kolejności sesji.
+    expect(isoWeekday(weekStart)).toBe(6)
+    expect(week0[0]?.date).toBe(weekStart)
   })
 
   it('każdy dzień ma przycisk dopisania treningu poza planem', async () => {
@@ -397,7 +507,7 @@ describe('ekran Dieta', () => {
 
   it('pokazuje wygenerowane posiłki z gramaturami po rozwinięciu', async () => {
     const profile = await seedProfile()
-    await dietRepo.generateWeek(profile, startOfIsoWeek(todayIso()), TARGETS)
+    await dietRepo.generateWeek(profile, startOfWeek(todayIso()), TARGETS)
     renderAt('/dieta')
 
     expect(await screen.findByText('Pozostało dziś')).toBeDefined()
@@ -415,7 +525,7 @@ describe('ekran Zakupy', () => {
 
   it('pokazuje pozycje pogrupowane po działach', async () => {
     const profile = await seedProfile()
-    const weekStart = startOfIsoWeek(todayIso())
+    const weekStart = startOfWeek(todayIso())
     await dietRepo.generateWeek(profile, weekStart, TARGETS)
     const list = await shoppingRepo.build(weekStart)
 
@@ -437,11 +547,39 @@ describe('ekran Postępy', () => {
     // już na ekranie wczytywania. Czekamy na tytuł sekcji z treści ekranu.
     expect(await screen.findByText('Realizacja planu')).toBeDefined()
     expect(screen.getByText('Brak zalogowanych treningów w tym zakresie.')).toBeDefined()
-    expect(
-      screen.getByText(/Brak pomiarów w tym zakresie/),
-    ).toBeDefined()
+    // Masa i obwody to dwie osobne sekcje z osobnymi komunikatami — każdy
+    // odsyła tam, gdzie te dane się wpisuje.
+    expect(screen.getByText(/Brak pomiarów w tym zakresie\. Wagę/)).toBeDefined()
+    expect(screen.getByText(/Brak pomiarów w tym zakresie\. Obwody/)).toBeDefined()
     expect(screen.getByText('Brak zalogowanych serii w tym zakresie.')).toBeDefined()
     expect(screen.getByText('Brak zalogowanych posiłków w tym zakresie.')).toBeDefined()
+  })
+
+  it('KRYTYCZNE: obwody ciała są widoczne w historii statystyk', async () => {
+    await seedProfile()
+    await bodyMeasurementRepo.upsert(addDays(todayIso(), -7), { waistCm: 80, hipsCm: 102 })
+    await bodyMeasurementRepo.upsert(todayIso(), { waistCm: 78.5, hipsCm: 101 })
+
+    renderAt('/postepy')
+    await screen.findByText('Realizacja planu')
+
+    expect(screen.getByText('Pomiary ciała')).toBeDefined()
+    // Zmiana liczona od pierwszego do ostatniego pomiaru w zakresie.
+    expect(screen.getByText('-1,5')).toBeDefined()
+    expect(screen.getByText('2 pomiar(ów)')).toBeDefined()
+
+    // Wszystkie miary są w widoku tabelarycznym, nie tylko ta na wykresie.
+    // Przełącznik „Tabela" mają wyłącznie wykresy z danymi, a tu jedyne dane
+    // to obwody — więc pierwszy przełącznik należy do tej karty.
+    const tables = screen.getAllByRole('button', { name: 'Tabela' })
+    fireEvent.click(tables[0] as HTMLElement)
+    expect(await screen.findByText('Talia [cm]')).toBeDefined()
+    expect(screen.getByText('Biodra [cm]')).toBeDefined()
+
+    // Przełącznik miar pozwala wejść na drugą serię.
+    fireEvent.click(screen.getByRole('button', { name: 'Wykres' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Biodra' }))
+    expect(await screen.findByText('101')).toBeDefined()
   })
 
   it('pokazuje realizację planu ze statusami opisanymi słownie', async () => {
@@ -543,7 +681,7 @@ describe('ekran Postępy', () => {
     expect(screen.getByText('Trend teraz')).toBeDefined()
 
     fireEvent.click(screen.getByRole('button', { name: '7 dni' }))
-    expect(await screen.findByText(/Brak pomiarów w tym zakresie/)).toBeDefined()
+    expect(await screen.findByText(/Brak pomiarów w tym zakresie\. Wagę/)).toBeDefined()
 
     // I wraca po rozszerzeniu zakresu.
     fireEvent.click(screen.getByRole('button', { name: 'wszystko' }))
@@ -681,7 +819,10 @@ describe('nawigacja', () => {
 describe('ekran sesji treningowej', () => {
   it('pokazuje ćwiczenia z planu i pola do wpisania wykonania', async () => {
     const profile = await seedProfile()
-    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    // Start od początku tygodnia: plan zaczęty w środku tygodnia świadomie
+    // pomija dni sprzed startu, więc pierwszy tydzień mógłby nie mieć sesji
+    // siłowej i test przechodziłby zależnie od dnia uruchomienia.
+    const { plan } = await planRepo.generateAndSave(profile, startOfWeek(todayIso()), { weeks: 4 })
     const strength = (await planRepo.sessionsForWeek(plan.id, 0)).find(
       (s) => s.payload.kind === 'strength',
     )

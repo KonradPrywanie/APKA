@@ -55,6 +55,16 @@ src/
    Podłogi kaloryczne i limit deficytu obowiązują też przy ręcznym nadpisaniu.
 5. **Zmiana schematu bazy = nowy blok `.version(n).stores(...)`.**
    Nigdy nie edytujemy wersji już wydanej — użytkownicy mają ją w przeglądarce.
+6. **Tydzień zaczyna się w SOBOTĘ** (`WEEK_START_DAY` w `domain/dates.ts`).
+   Ten sam podział ma plan treningowy, jadłospis, lista zakupów i agregacje
+   statystyk — dwie definicje tygodnia obok siebie rozjechałyby zakupy z planem.
+   Do liczenia służą `startOfWeek` i `weekOrderIndex`, nigdy `dayOfWeek - 1`.
+7. **Wyliczenia stoją na masie odniesienia z profilu, nie na ostatnim ważeniu.**
+   Codzienne pomiary zasilają trend i wykresy. Gdyby zmieniały cel kaloryczny,
+   jadłospis i lista zakupów ruszałyby się po każdym wejściu na wagę.
+8. **Plan powstaje na dwa tygodnie i tylko z danych, które istnieją.** Bez punktu
+   wyjścia w cardio (dystans i tempo biegu, długości basenu) plan się NIE tworzy —
+   liczby z presetu wyglądają wiarygodnie i dotyczą kogoś innego.
 
 ## Świadome ograniczenia PWA
 

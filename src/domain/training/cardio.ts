@@ -39,8 +39,12 @@ const INTERVAL_REST_SEC = 90
 /**
  * Ile razy dystans sesji przekracza to, co użytkowniczka przepływa ciągiem.
  * Praca w seriach z przerwami pozwala pokryć wyraźnie więcej niż bez przerwy.
+ *
+ * Eksportowane, bo `achievedCardio()` odwraca to przełożenie, czytając bazę
+ * z sumy metrów w logu. Dwie kopie tej liczby rozjechałyby się przy pierwszej
+ * korekcie i progresja pływacka zaczęłaby dryfować w jedną stronę.
  */
-const SWIM_SESSION_MULTIPLIER = 2.2
+export const SWIM_SESSION_MULTIPLIER = 2.2
 
 export function runSession(
   experience: Experience,

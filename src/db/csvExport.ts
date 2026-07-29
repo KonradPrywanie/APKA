@@ -1,7 +1,21 @@
-import type { CardioLog, MealLog, SessionLog, SetLog, WeightEntry } from '@/domain/types'
+import type {
+  BodyMeasurement,
+  CardioLog,
+  MealLog,
+  SessionLog,
+  SetLog,
+  WeightEntry,
+} from '@/domain/types'
 import { weightTrend } from '@/domain/calc'
 import { EXERCISES_BY_ID } from '@/lib/catalog'
-import { mealLogRepo, sessionLogRepo, weightRepo } from './repositories'
+import { BODY_METRIC_LABELS } from '@/lib/labels'
+import {
+  BODY_METRICS,
+  bodyMeasurementRepo,
+  mealLogRepo,
+  sessionLogRepo,
+  weightRepo,
+} from './repositories'
 
 /**
  * Eksport historii do CSV.
@@ -29,6 +43,26 @@ export function weightCsv(entries: readonly WeightEntry[]): string {
   return toCsv(
     ['Data', 'Masa [kg]', 'Trend [kg]'],
     trend.map((point) => [point.date, point.weightKg, point.trendKg]),
+  )
+}
+
+/**
+ * Obwody ciała.
+ *
+ * Wszystkie miary w jednym wierszu na datę, bez wypełniania braków: puste pole
+ * znaczy „nie mierzyłam", a nie zero centymetrów. Arkusz sam sobie z tym
+ * poradzi, podstawiona wartość już nie.
+ */
+export function bodyMeasurementCsv(rows: readonly BodyMeasurement[]): string {
+  return toCsv(
+    ['Data', ...BODY_METRICS.map((metric) => `${BODY_METRIC_LABELS[metric]} [cm]`), 'Uwagi'],
+    [...rows]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((row) => [
+        row.date,
+        ...BODY_METRICS.map((metric) => row[metric] ?? ''),
+        row.notes ?? '',
+      ]),
   )
 }
 
@@ -114,11 +148,12 @@ export interface CsvBundle {
 
 /** Wszystkie zestawy naraz — do przycisku „eksportuj historię". */
 export async function buildCsvBundles(): Promise<CsvBundle[]> {
-  const [entries, logs, cardio, meals] = await Promise.all([
+  const [entries, logs, cardio, meals, measurements] = await Promise.all([
     weightRepo.all(),
     sessionLogRepo.all(),
     sessionLogRepo.allCardio(),
     allMealLogs(),
+    bodyMeasurementRepo.all(),
   ])
 
   const sets = (
@@ -127,6 +162,11 @@ export async function buildCsvBundles(): Promise<CsvBundle[]> {
 
   return [
     { name: 'masa-ciala.csv', content: weightCsv(entries), rowCount: entries.length },
+    {
+      name: 'obwody-ciala.csv',
+      content: bodyMeasurementCsv(measurements),
+      rowCount: measurements.length,
+    },
     { name: 'trening-serie.csv', content: setLogCsv(logs, sets), rowCount: sets.length },
     { name: 'cardio.csv', content: cardioCsv(logs, cardio), rowCount: cardio.length },
     { name: 'posilki.csv', content: mealLogCsv(meals), rowCount: meals.length },

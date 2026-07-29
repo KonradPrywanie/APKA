@@ -3,15 +3,19 @@ import { Link, useNavigate } from 'react-router-dom'
 import { bmi, bmiCategory, nutritionTargets } from '@/domain/calc'
 import { BMI_CATEGORY_LABELS_PL } from '@/domain/calc/bmi'
 import { derivedWeeklySessions } from '@/domain/training/sessionTarget'
+import { DEFAULT_PLAN_WEEKS } from '@/domain/training/planGenerator'
 import { todayIso } from '@/domain/dates'
 import { PRESET_PROFILE } from '@/data/presetProfile'
 import { profileRepo, weightRepo } from '@/db/repositories'
 import { EQUIPMENT_LABELS, GOAL_LABELS, EMPHASIS_LABELS } from '@/lib/labels'
+import { formatPace, weeksLabel } from '@/lib/format'
 import {
   Button,
   Callout,
   Card,
   Field,
+  FieldGroup,
+  ChipRadio,
   NumberInput,
   SectionTitle,
   Stat,
@@ -21,34 +25,61 @@ import { Screen, ScreenHeader } from '@/app/AppShell'
 /**
  * Ekran startowy dla wersji z gotowym profilem.
  *
- * Pyta o JEDNĄ rzecz — wagę. Wszystko inne jest w `PRESET_PROFILE`.
- * Waga nie może mieć wartości domyślnej: od niej zależą BMI, BMR, TDEE i cały
- * jadłospis, więc zaszycie czegokolwiek dałoby plan policzony dla
- * nieistniejącej osoby.
+ * Pyta o trzy rzeczy, których nie da się ustalić bez użytkowniczki, i o żadną
+ * więcej. Reszta jest w `PRESET_PROFILE`.
  *
- * Podana waga trafia w DWA miejsca: do profilu jako masa startowa i do
- * pomiarów jako pierwszy wpis z dzisiejszą datą. Bez tego drugiego wykres
- * masy startowałby pusty, a adaptacyjny TDEE nie miałby od czego liczyć
- * — potrzebuje ciągu pomiarów, nie jednej liczby w profilu.
+ *  1. **Waga** — od niej zależą BMI, BMR, TDEE i cały jadłospis. Trafia w DWA
+ *     miejsca: do profilu jako masa odniesienia i do pomiarów jako pierwszy
+ *     wpis. Bez drugiego wykres masy startowałby pusty.
+ *  2. **Maksymalny dystans biegu i tempo.**
+ *  3. **Maksymalna liczba długości basenu.**
+ *
+ * Punkty 2 i 3 były wcześniej opcjonalne, a generator podstawiał preset dla
+ * poziomu doświadczenia. To był najgorszy możliwy wariant: plan wyglądał
+ * wiarygodnie i dotyczył kogoś innego — dwie „początkujące" mogą różnić się
+ * o dwie minuty na kilometrze. Teraz bez tych danych plan się nie tworzy,
+ * więc pytamy o nie od razu, a nie po pierwszym nieudanym generowaniu.
  */
 export function QuickStartScreen() {
   const navigate = useNavigate()
   const [weightKg, setWeightKg] = useState<number | null>(null)
+  const [runKm, setRunKm] = useState<number | null>(null)
+  const [paceMin, setPaceMin] = useState<number | null>(null)
+  const [paceSec, setPaceSec] = useState<number | null>(null)
+  const [poolLengthM, setPoolLengthM] = useState<25 | 50>(25)
+  const [laps, setLaps] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const valid = weightKg !== null && weightKg >= 35 && weightKg <= 300
-  const preview = valid
+  const weightOk = weightKg !== null && weightKg >= 35 && weightKg <= 300
+  const runOk = runKm !== null && runKm > 0 && paceMin !== null && paceMin >= 2
+  const swimOk = laps !== null && laps > 0
+  const valid = weightOk && runOk && swimOk
+
+  const missing = [
+    weightOk ? null : 'wagę',
+    runOk ? null : 'dystans biegu i tempo',
+    swimOk ? null : 'liczbę długości basenu',
+  ].filter((item): item is string => item !== null)
+
+  const preview = weightOk
     ? nutritionTargets(
         { ...PRESET_PROFILE, id: 'preview', createdAt: '', updatedAt: '', startWeightKg: weightKg },
         weightKg,
       )
     : null
 
+  const paceSecPerKm = (paceMin ?? 0) * 60 + (paceSec ?? 0)
+
   async function start() {
-    if (!valid || weightKg === null) return
+    if (!valid || weightKg === null || runKm === null || laps === null) return
     setSaving(true)
     try {
-      await profileRepo.save({ ...PRESET_PROFILE, startWeightKg: weightKg })
+      await profileRepo.save({
+        ...PRESET_PROFILE,
+        startWeightKg: weightKg,
+        runBaseline: { distanceM: Math.round(runKm * 1000), paceSecPerKm },
+        swimBaseline: { laps, poolLengthM, stroke: 'any' },
+      })
       await weightRepo.upsert(todayIso(), weightKg)
       navigate('/', { replace: true })
     } finally {
@@ -64,14 +95,17 @@ export function QuickStartScreen() {
   return (
     <div className="mx-auto flex min-h-full max-w-lg flex-col">
       <Screen>
-        <ScreenHeader title={`Cześć, ${PRESET_PROFILE.name}`} subtitle="Zostało jedno pytanie." />
+        <ScreenHeader title={`Cześć, ${PRESET_PROFILE.name}`} subtitle="Zostały trzy pytania." />
 
         <Card>
           <SectionTitle hint="Bez wagi nie da się policzyć zapotrzebowania ani ułożyć jadłospisu — dlatego to jedyna rzecz, której aplikacja nie zgaduje.">
             Ile teraz ważysz?
           </SectionTitle>
 
-          <Field label="Waga" hint="Zapisze się też jako pierwszy pomiar na dziś.">
+          <Field
+            label="Waga"
+            hint="Zapisze się też jako pierwszy pomiar na dziś. Kolejne ważenia nie zmienią wyliczeń — to robi się świadomie w Profilu."
+          >
             <NumberInput
               value={weightKg}
               onChange={setWeightKg}
@@ -108,12 +142,90 @@ export function QuickStartScreen() {
               ))}
             </div>
           )}
+        </Card>
 
-          <div className="mt-4">
-            <Button onClick={start} disabled={!valid || saving} className="w-full">
-              {saving ? 'Zapisywanie…' : 'Zaczynamy'}
-            </Button>
+        <Card>
+          <SectionTitle hint="Od tego zależą dystanse i tempo w planie. Podaj to, co dajesz dziś — nie rekord życiowy i nie cel.">
+            Ile maksymalnie biegasz?
+          </SectionTitle>
+
+          <div className="grid gap-4">
+            <Field
+              label="Najdłuższy dystans bez zatrzymywania się"
+              hint="Plan zacznie od tej wartości i podniesie ją z tego, co faktycznie zalogujesz."
+            >
+              <NumberInput value={runKm} onChange={setRunKm} min={0.5} max={60} step={0.5} suffix="km" />
+            </Field>
+
+            <Field
+              label="W jakim tempie pokonujesz ten dystans"
+              hint="Minuty i sekundy na kilometr. Bieg spokojny w planie będzie o pół minuty wolniejszy, interwały o pół minuty szybsze."
+            >
+              <div className="grid grid-cols-2 gap-2">
+                <NumberInput value={paceMin} onChange={setPaceMin} min={2} max={15} suffix="min" />
+                <NumberInput
+                  value={paceSec}
+                  onChange={setPaceSec}
+                  min={0}
+                  max={59}
+                  suffix="s"
+                  placeholder="0"
+                />
+              </div>
+            </Field>
+
+            {runOk && (
+              <Callout>
+                {runKm} km w tempie {formatPace(paceSecPerKm)}/km. Bieg spokojny w planie:{' '}
+                {formatPace(paceSecPerKm + 30)}/km.
+              </Callout>
+            )}
           </div>
+        </Card>
+
+        <Card>
+          <SectionTitle hint="Liczba długości, nie metrów — bez długości basenu ta sama liczba znaczy dwa razy inny dystans.">
+            Ile maksymalnie przepływasz?
+          </SectionTitle>
+
+          <div className="grid gap-4">
+            <FieldGroup label="Długość basenu">
+              <ChipRadio<string>
+                columns={2}
+                value={String(poolLengthM)}
+                onChange={(value) => setPoolLengthM(Number(value) as 25 | 50)}
+                options={[
+                  { value: '25', label: '25 m' },
+                  { value: '50', label: '50 m' },
+                ]}
+              />
+            </FieldGroup>
+
+            <Field
+              label="Maksymalna liczba długości bez przerwy"
+              hint={
+                swimOk
+                  ? `To ${(laps as number) * poolLengthM} m ciągiem.`
+                  : 'Tyle, ile przepłyniesz bez zatrzymania się na ściance.'
+              }
+            >
+              <NumberInput value={laps} onChange={setLaps} min={1} max={200} suffix="dł." />
+            </Field>
+          </div>
+        </Card>
+
+        <Card>
+          {!valid && (
+            <div className="mb-3">
+              <Callout tone="warn" title="Zostało do uzupełnienia">
+                Brakuje: {missing.join(', ')}. Bez punktu wyjścia w bieganiu i pływaniu plan
+                się nie utworzy — liczby z presetu dotyczyłyby kogoś innego.
+              </Callout>
+            </div>
+          )}
+          <Button onClick={start} disabled={!valid || saving} className="w-full">
+            {saving ? 'Zapisywanie…' : 'Zaczynamy'}
+          </Button>
         </Card>
 
         <Card>
@@ -134,15 +246,8 @@ export function QuickStartScreen() {
             />
             <Row label="Nacisk" value={EMPHASIS_LABELS[PRESET_PROFILE.emphasis]} />
             <Row label="Dieta" value="bez ograniczeń, gotowanie na zapas" />
+            <Row label="Plan" value={`${weeksLabel(DEFAULT_PLAN_WEEKS)} do przodu`} />
           </dl>
-
-          <div className="mt-3">
-            <Callout>
-              Punkt wyjścia w bieganiu i pływaniu nie jest ustawiony, więc plan użyje
-              wartości dla początkującej: 3 km w tempie 7:00/km i 12 długości basenu.
-              Jeśli to nie pasuje, uzupełnij w Profilu — dystanse przeliczą się same.
-            </Callout>
-          </div>
         </Card>
 
         <Link to="/profil/kreator" className="block">

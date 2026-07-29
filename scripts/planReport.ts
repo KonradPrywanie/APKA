@@ -8,7 +8,8 @@
  *   npx vite-node scripts/planReport.ts intermediate cut 1,2,4,5
  */
 import { EXERCISES_BY_ID, EXERCISES } from '@/data/exercises'
-import { generatePlan } from '@/domain/training/planGenerator'
+import { DEFAULT_PLAN_WEEKS, generatePlan } from '@/domain/training/planGenerator'
+import { isoWeekday } from '@/domain/dates'
 import type {
   Experience,
   Goal,
@@ -21,14 +22,15 @@ import type {
 } from '@/domain/types'
 import { SWIM_STROKE_LABELS, WEEKDAY_LABELS } from '@/lib/labels'
 
-const [expArg, goalArg, daysArg, emphasisArg, targetArg] = process.argv.slice(2)
+const [expArg, goalArg, daysArg, emphasisArg, weeksArg] = process.argv.slice(2)
 const experience = (expArg ?? 'intermediate') as Experience
 const goal = (goalArg ?? 'cut') as Goal
 const availableDays = (daysArg ?? '1,2,4,5')
   .split(',')
   .map((d) => Number(d.trim()) as Weekday)
 const emphasis = (emphasisArg ?? 'balanced') as TrainingEmphasis
-const weeklySessionTarget = Number(targetArg ?? availableDays.length)
+// Domyślnie tyle, ile buduje aplikacja. Dłuższy plan pokazuje deload.
+const weeks = Number(weeksArg ?? DEFAULT_PLAN_WEEKS)
 
 const now = new Date().toISOString()
 const profile: Profile = {
@@ -46,7 +48,6 @@ const profile: Profile = {
   experience,
   equipment: ['gym', 'dumbbells', 'home', 'running', 'pool'],
   availableDays,
-  weeklySessionTarget,
   emphasis,
   sessionMinutes: 60,
   // Przykładowy punkt wyjścia: 5 km w tempie 6:30/km, 10 długości basenu 25 m.
@@ -61,14 +62,16 @@ const profile: Profile = {
 
 const plan = generatePlan({
   profile,
-  startDate: '2026-08-03',
+  // Sobota — pierwszy dzień tygodnia w tej aplikacji.
+  startDate: '2026-08-01',
   exercises: EXERCISES,
+  weeks,
   seed: 'podglad',
 })
 
 console.log(
   `\nPlan: ${plan.weeks} tyg. | ${experience} | ${goal} | nacisk: ${emphasis} | ` +
-    `${weeklySessionTarget} treningi z dni: ${availableDays.map((d) => WEEKDAY_LABELS[d]).join(', ')}\n`,
+    `dni: ${availableDays.map((d) => WEEKDAY_LABELS[d]).join(', ')}\n`,
 )
 if (plan.warnings.length > 0) {
   console.log('Ostrzeżenia:')
@@ -76,15 +79,19 @@ if (plan.warnings.length > 0) {
   console.log()
 }
 
-// Pokazujemy pierwszy tydzień akumulacji, ostatni tydzień bloku i deload —
-// tam widać, czy periodyzacja faktycznie coś zmienia.
-for (const weekIndex of [0, 2, 3, 8]) {
+// Wszystkie tygodnie planu — przy dwóch domyślnych to całość, a na dłuższym
+// podglądzie widać, czy periodyzacja faktycznie coś zmienia.
+for (let weekIndex = 0; weekIndex < plan.weeks; weekIndex++) {
   const week = plan.sessions.filter((s) => s.weekIndex === weekIndex)
   const phase = week[0]?.phase ?? '?'
-  console.log(`── Tydzień ${weekIndex + 1} (${phase}) ──────────────────────────────`)
+  const from = week[0]?.date ?? '?'
+  const to = week.at(-1)?.date ?? '?'
+  console.log(`── Tydzień ${weekIndex + 1} (${phase}) ${from} – ${to} ────────────────`)
 
   for (const session of week) {
-    const label = WEEKDAY_LABELS[session.dayOfWeek].padEnd(4)
+    // Dzień tygodnia obok daty — tydzień zaczyna się w sobotę i to musi być
+    // widać w podglądzie, inaczej kolejność wygląda na pomyłkę.
+    const label = `${WEEKDAY_LABELS[isoWeekday(session.date)]} ${session.date.slice(8)}`.padEnd(7)
 
     if (session.payload.kind === 'strength') {
       const payload = session.payload as StrengthPayload

@@ -12,10 +12,16 @@ import {
   planTimeline,
   type PlanTimeline,
 } from '@/domain/training/planGenerator'
-import { latestWorkingLoads, toWeightMap } from '@/domain/training/history'
+import {
+  achievedCardio,
+  latestWorkingLoads,
+  toWeightMap,
+  type AchievedCardio,
+} from '@/domain/training/history'
+import { MissingPlanInputsError, missingPlanInputs } from '@/domain/training/planInputs'
 import { applyProgression, evaluateProgression } from '@/domain/training/progression'
 import { BLOCK_LENGTH_WEEKS } from '@/domain/training/mesocycle'
-import { diffDays } from '@/domain/dates'
+import { diffDays, startOfWeek, weekOrderIndex } from '@/domain/dates'
 import { EXERCISES_BY_ID, EXERCISE_CATALOG } from '@/lib/catalog'
 import { alive, db, newId, stamp } from './db'
 
@@ -35,6 +41,11 @@ export interface GeneratedPlanResult {
   carriedLoadCount: number
   /** Przesunięcie rytmu bloków, żeby nie cofać użytkownika do akumulacji. */
   blockOffsetWeeks: number
+  /**
+   * Punkt wyjścia w cardio podniesiony przez odbyte sesje — puste pola znaczą
+   * „log nie pobił deklaracji z profilu", nie „brak danych".
+   */
+  cardioFromLogs: AchievedCardio
 }
 
 export interface GeneratePlanOptions {
@@ -60,21 +71,31 @@ export const planRepo = {
    * Poprzedni plan jest archiwizowany, nie usuwany — jego sesje pozostają
    * powiązane z zalogowanymi treningami przez `plannedSessionId`.
    *
-   * Dwie rzeczy dzieją się tu automatycznie, żeby żaden wywołujący nie mógł
-   * ich pominąć: przeniesienie osiągniętych ciężarów z logu i zachowanie
-   * pozycji w mezocyklu. Bez pierwszego regeneracja cofa dorobek treningowy,
-   * bez drugiego korekta profilu w tygodniu 7 odrzuca użytkownika do
-   * pierwszego tygodnia akumulacji i odsuwa deload.
+   * Trzy rzeczy dzieją się tu automatycznie, żeby żaden wywołujący nie mógł
+   * ich pominąć: przeniesienie osiągniętych ciężarów z logu, podniesienie
+   * punktu wyjścia w cardio z odbytych sesji i zachowanie pozycji w mezocyklu.
+   * Bez pierwszych dwóch odnowienie planu cofa dorobek treningowy, bez
+   * trzeciego kolejny dwutygodniowy plan zawsze startowałby od pierwszego
+   * tygodnia akumulacji, a deload nie wypadłby nigdy.
+   *
+   * Odmawia, gdy w profilu brakuje punktu wyjścia dla zgłoszonego cardio —
+   * plan zbudowany na presecie wygląda wiarygodnie i dotyczy kogoś innego.
    */
   async generateAndSave(
     profile: Profile,
     startDate: IsoDate,
     options: GeneratePlanOptions = {},
   ): Promise<GeneratedPlanResult> {
+    const gaps = missingPlanInputs(profile)
+    if (gaps.length > 0) throw new MissingPlanInputsError(gaps)
+
     const previous = await planRepo.active()
 
     const knownLoads =
       options.carryLoads === false ? new Map<string, number>() : await planRepo.achievedLoads()
+
+    const cardioFromLogs =
+      options.carryLoads === false ? {} : await planRepo.achievedCardio(profile, startDate)
 
     const blockOffsetWeeks =
       options.preserveBlockPosition === false || !previous
@@ -82,7 +103,10 @@ export const planRepo = {
         : blockOffsetFor(previous, startDate)
 
     const draft = generatePlan({
-      profile,
+      // Plan liczy dystanse i tempo z formy AKTUALNEJ, czyli z logu, gdy ten
+      // pobił deklarację z profilu. Snapshot planu zapisze te same wartości,
+      // więc plan pozostaje odtwarzalny.
+      profile: withCardioBaselines(profile, cardioFromLogs),
       startDate,
       exercises: EXERCISE_CATALOG,
       knownLoads,
@@ -134,6 +158,7 @@ export const planRepo = {
       warnings: draft.warnings,
       carriedLoadCount: knownLoads.size,
       blockOffsetWeeks,
+      cardioFromLogs,
     }
   },
 
@@ -142,6 +167,16 @@ export const planRepo = {
     const logs = alive(await db.sessionLogs.toArray())
     const sets = alive(await db.setLogs.toArray())
     return toWeightMap(latestWorkingLoads(logs, sets))
+  },
+
+  /** Punkt wyjścia w cardio podniesiony przez odbyte sesje. */
+  async achievedCardio(profile: Profile, today: IsoDate): Promise<AchievedCardio> {
+    const logs = alive(await db.sessionLogs.toArray())
+    const cardio = alive(await db.cardioLogs.toArray())
+    return achievedCardio(logs, cardio, today, {
+      run: profile.runBaseline,
+      swim: profile.swimBaseline,
+    })
   },
 
   /** Kalendarz aktywnego planu na podaną datę. Null, gdy planu nie ma. */
@@ -161,7 +196,9 @@ export const planRepo = {
     const rows = alive(
       await db.plannedSessions.where('[planId+weekIndex]').equals([planId, weekIndex]).toArray(),
     )
-    return rows.sort((a, b) => a.dayOfWeek - b.dayOfWeek)
+    // Sortowanie po `dayOfWeek` postawiłoby poniedziałek przed sobotą, czyli
+    // w kolejności innego tygodnia. Liczy się pozycja w tygodniu aplikacji.
+    return rows.sort((a, b) => weekOrderIndex(a.dayOfWeek) - weekOrderIndex(b.dayOfWeek))
   },
 
   async byId(id: Uuid): Promise<PlannedSession | undefined> {
@@ -217,9 +254,16 @@ export async function resyncPlan(
 ): Promise<ResyncSummary | null> {
   const plan = await planRepo.active()
   if (!plan) return null
+  /**
+   * Brak punktu wyjścia w cardio zatrzymuje korektę tak samo, jak zatrzymuje
+   * generowanie: lepiej zostawić plan sprzed zmiany niż przepisać go na
+   * dystansach z presetu. Formularz profilu nie pozwala zapisać takiego stanu,
+   * więc to zabezpieczenie na wypadek innej drogi zapisu.
+   */
+  if (missingPlanInputs(profile).length > 0) return null
 
   const draft = generatePlan({
-    profile,
+    profile: withCardioBaselines(profile, await planRepo.achievedCardio(profile, fromDate)),
     startDate: plan.startDate,
     exercises: EXERCISE_CATALOG,
     weeks: plan.weeks,
@@ -278,17 +322,40 @@ export async function resyncPlan(
 }
 
 /**
+ * Profil z punktem wyjścia podniesionym o to, co zostało odbyte.
+ *
+ * Nadpisujemy tylko te dyscypliny, w których log pobił deklarację — reszta
+ * zostaje z profilu. Kopia jest lokalna: w bazie profil pozostaje tym, co
+ * podała użytkowniczka, a osiągnięcia mieszkają w logu.
+ */
+function withCardioBaselines(profile: Profile, achieved: AchievedCardio): Profile {
+  if (!achieved.run && !achieved.swim) return profile
+  return {
+    ...profile,
+    ...(achieved.run ? { runBaseline: achieved.run } : {}),
+    ...(achieved.swim ? { swimBaseline: achieved.swim } : {}),
+  }
+}
+
+/**
  * Gdzie w rytmie bloków wypada nowy plan.
  *
- * Regeneracja startuje „dziś", więc pierwszy tydzień nowego planu pokrywa
- * resztę bieżącego tygodnia — ma mieć tę samą fazę, co tydzień, w którym
- * użytkownik właśnie jest. Gdy poprzedni plan już się skończył albo jeszcze
- * nie zaczął, zaczynamy od czystego rytmu.
+ * Rytm liczymy z KALENDARZA, a nie z pozycji w poprzednim planie: ile tygodni
+ * minęło od jego początku, plus przesunięcie, z jakim tamten plan startował.
+ * Dzięki temu rytm 3 + 1 jest ciągły niezależnie od tego, jak krótkie są
+ * kolejne plany i czy odnowienie nastąpiło w trakcie, czy po zakończeniu.
+ *
+ * Poprzednia wersja czytała `currentWeekIndex` i zwracała zero, gdy plan już
+ * się skończył — przy dwutygodniowych planach oznaczało to start od tygodnia
+ * akumulacji za każdym razem, czyli deload NIGDY. Pomijała też przesunięcie
+ * poprzedniego planu, więc rytm gubił się po drugim odnowieniu w trakcie.
  */
 function blockOffsetFor(previous: TrainingPlan, startDate: IsoDate): number {
-  const timeline = planTimeline(previous.startDate, previous.weeks, startDate)
-  if (timeline.currentWeekIndex === null) return 0
-  return timeline.currentWeekIndex % BLOCK_LENGTH_WEEKS
+  const weeksElapsed = Math.floor(
+    diffDays(startOfWeek(previous.startDate), startOfWeek(startDate)) / 7,
+  )
+  if (weeksElapsed < 0) return 0
+  return (weeksElapsed + (previous.blockOffsetWeeks ?? 0)) % BLOCK_LENGTH_WEEKS
 }
 
 // ────────────────────────────────────── Pętla progresji

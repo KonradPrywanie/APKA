@@ -191,6 +191,32 @@ export interface WeightTrendPoint {
   trendKg: number
 }
 
+/**
+ * Obwody ciała w centymetrach.
+ *
+ * Osobny rekord, nie pola w `WeightEntry`: wagę wpisuje się codziennie, obwody
+ * raz w tygodniu (w sobotę — patrz `WEEK_START_DAY`). Wspólna tabela zmusiłaby
+ * do trzymania pustych kolumn w większości dni i psułaby wykres masy.
+ *
+ * Wszystkie miary są opcjonalne, bo nikt nie mierzy wszystkiego za każdym
+ * razem. Zapis wymaga przynajmniej jednej — pusty rekord nie jest pomiarem.
+ * Obwody są tu WYŁĄCZNIE historią: nie wchodzą do żadnego wyliczenia
+ * kalorycznego ani do planu treningowego.
+ */
+export interface BodyMeasurement extends Syncable {
+  date: IsoDate
+  waistCm?: number
+  hipsCm?: number
+  chestCm?: number
+  thighCm?: number
+  armCm?: number
+  notes?: string
+  createdAt: IsoTimestamp
+}
+
+/** Klucze obwodów — jedno źródło prawdy dla formularza, wykresu i eksportu. */
+export type BodyMetric = 'waistCm' | 'hipsCm' | 'chestCm' | 'thighCm' | 'armCm'
+
 // ─────────────────────────────────────────── Trening — katalog
 
 export type MovementPattern =
