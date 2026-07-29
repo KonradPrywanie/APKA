@@ -72,6 +72,33 @@ export function Field({
   )
 }
 
+/**
+ * Grupa wyboru — dla zestawów PRZYCISKÓW, nie pól formularza.
+ *
+ * `Field` renderuje `<label>`, co jest poprawne dla pojedynczego pola, ale
+ * błędne dla grupy przycisków: `<label>` obejmujący przyciski sprawia, że
+ * nazwa dostępna przycisku liczy się z treści całej etykiety, więc czytnik
+ * ekranu odczytuje „Co to było Siłowy Bieganie Pływanie Spacer" zamiast
+ * „Siłowy". Tu używamy `role="group"` z własną etykietą.
+ */
+export function FieldGroup({
+  label,
+  hint,
+  children,
+}: {
+  label: string
+  hint?: string
+  children: ReactNode
+}) {
+  return (
+    <div role="group" aria-label={label}>
+      <span className="mb-1.5 block text-sm font-medium text-[var(--color-text-dim)]">{label}</span>
+      {children}
+      {hint && <span className="mt-1 block text-xs text-[var(--color-text-dim)]">{hint}</span>}
+    </div>
+  )
+}
+
 const inputClass =
   'w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] px-3 py-2.5 ' +
   'text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]'

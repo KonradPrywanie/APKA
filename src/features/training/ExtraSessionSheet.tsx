@@ -1,8 +1,16 @@
 import { useState } from 'react'
-import type { SessionType } from '@/domain/types'
+import type { PlannedSession, SessionType } from '@/domain/types'
 import { sessionLogRepo } from '@/db/repositories'
-import { formatDateLong } from '@/lib/format'
-import { Button, Callout, Field, NumberInput, Sheet } from '@/components/ui'
+import { formatDateLong, sessionTitle } from '@/lib/format'
+import {
+  Button,
+  Callout,
+  Checkbox,
+  Field,
+  FieldGroup,
+  NumberInput,
+  Sheet,
+} from '@/components/ui'
 
 /**
  * Trening poza planem.
@@ -15,36 +23,51 @@ import { Button, Callout, Field, NumberInput, Sheet } from '@/components/ui'
  * Panel jest wołany z konkretnego DNIA w zakładce Plan, nie tylko z „Dziś" —
  * dzięki temu da się dopisać wczorajszy trening, o którym się zapomniało.
  */
-const TYPE_OPTIONS: { value: Exclude<SessionType, 'rest'>; label: string }[] = [
+type ExtraType = Exclude<SessionType, 'rest'>
+
+const TYPE_OPTIONS: { value: ExtraType; label: string }[] = [
   { value: 'strength', label: 'Siłowy' },
   { value: 'run', label: 'Bieganie' },
   { value: 'swim', label: 'Pływanie' },
+  { value: 'walk', label: 'Spacer' },
 ]
+
+/** Dyscypliny, w których liczy się dystans. */
+const DISTANCE_TYPES: readonly ExtraType[] = ['run', 'swim', 'walk']
 
 export function ExtraSessionSheet({
   date,
+  plannedSession,
   onClose,
 }: {
   /** Null zamyka panel. */
   date: string | null
+  /**
+   * Sesja zaplanowana na ten dzień, jeśli jakaś jest i nie jest odpoczynkiem.
+   * Pozwala oznaczyć ją jako pominiętą — „zamiast tego poszłam na spacer".
+   */
+  plannedSession?: PlannedSession | undefined
   onClose: () => void
 }) {
-  const [type, setType] = useState<Exclude<SessionType, 'rest'>>('strength')
+  const [type, setType] = useState<ExtraType>('walk')
   const [durationMin, setDurationMin] = useState<number | null>(null)
   const [distanceM, setDistanceM] = useState<number | null>(null)
   const [avgHr, setAvgHr] = useState<number | null>(null)
   const [rpe, setRpe] = useState<number | null>(null)
+  const [replacePlanned, setReplacePlanned] = useState(false)
   const [busy, setBusy] = useState(false)
 
-  const isCardio = type === 'run' || type === 'swim'
-  const valid = isCardio ? distanceM !== null && distanceM > 0 : durationMin !== null
+  const hasDistance = DISTANCE_TYPES.includes(type)
+  const canReplace = plannedSession !== undefined && plannedSession.type !== 'rest'
+  const valid = hasDistance ? distanceM !== null && distanceM > 0 : durationMin !== null
 
   function reset() {
-    setType('strength')
+    setType('walk')
     setDurationMin(null)
     setDistanceM(null)
     setAvgHr(null)
     setRpe(null)
+    setReplacePlanned(false)
   }
 
   async function save() {
@@ -61,7 +84,7 @@ export function ExtraSessionSheet({
         notes: 'Trening poza planem',
       }
 
-      if (isCardio && distanceM !== null) {
+      if (hasDistance && distanceM !== null) {
         await sessionLogRepo.recordCardio(base, {
           distanceM,
           durationSec: (durationMin ?? 0) * 60,
@@ -71,6 +94,23 @@ export function ExtraSessionSheet({
         // Bez serii: to log faktu, nie sesji do progresji. Progresja liczy się
         // z zaplanowanych sesji, żeby dodatkowy trening jej nie zaburzał.
         await sessionLogRepo.record(base)
+      }
+
+      /**
+       * Zastąpienie zaplanowanego treningu.
+       *
+       * Plan zostaje nietknięty — oznaczamy go jako POMINIĘTY i obok zapisujemy,
+       * co faktycznie się stało. To jedyna uczciwa wersja: plan mówi, co miało
+       * być, log mówi, co było. Nadpisanie planu skasowałoby informację
+       * o tym, że zamiana w ogóle nastąpiła.
+       */
+      if (replacePlanned && canReplace && plannedSession) {
+        await sessionLogRepo.markStatus(
+          plannedSession.id,
+          plannedSession.date,
+          plannedSession.type,
+          'skipped',
+        )
       }
 
       reset()
@@ -87,8 +127,8 @@ export function ExtraSessionSheet({
       onClose={onClose}
     >
       <div className="grid gap-3">
-        <Field label="Co to było">
-          <div className="grid grid-cols-3 gap-2">
+        <FieldGroup label="Co to było">
+          <div className="grid grid-cols-2 gap-2">
             {TYPE_OPTIONS.map((option) => (
               <button
                 key={option.value}
@@ -104,16 +144,19 @@ export function ExtraSessionSheet({
               </button>
             ))}
           </div>
-        </Field>
+        </FieldGroup>
 
-        {isCardio && (
-          <Field label="Dystans">
+        {hasDistance && (
+          <Field
+            label="Dystans"
+            hint={type === 'walk' ? 'Ile metrów przeszłaś — spacer z psem też się liczy.' : undefined}
+          >
             <NumberInput
               value={distanceM}
               onChange={setDistanceM}
               min={0}
               max={100000}
-              step={100}
+              step={type === 'walk' ? 500 : 100}
               suffix="m"
             />
           </Field>
@@ -129,7 +172,7 @@ export function ExtraSessionSheet({
               suffix="min"
             />
           </Field>
-          {isCardio ? (
+          {hasDistance ? (
             <Field label="Tętno śr." hint="Opcjonalnie">
               <NumberInput value={avgHr} onChange={setAvgHr} min={40} max={230} placeholder="—" />
             </Field>
@@ -139,6 +182,17 @@ export function ExtraSessionSheet({
             </Field>
           )}
         </div>
+
+        {canReplace && plannedSession && (
+          <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] p-1">
+            <Checkbox
+              checked={replacePlanned}
+              onChange={setReplacePlanned}
+              label={`Zamiast zaplanowanego: ${sessionTitle(plannedSession)}`}
+              hint="Zaplanowana sesja zostanie oznaczona jako pominięta. Plan zostaje w historii — widać, że była zamiana."
+            />
+          </div>
+        )}
 
         <Callout>
           Ten wpis nie wpływa na obciążenia w kolejnym tygodniu — progresję liczymy

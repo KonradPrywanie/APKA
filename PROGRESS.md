@@ -10,9 +10,9 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **416/416 testów** w 11 plikach, 3 przebiegi pod rząd |
+| `npm test` | ✅ **431/431 testów** w 11 plikach, 3 przebiegi pod rząd |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
-| `npm run build` | ✅ 482 kB JS (151 kB gzip) + osobny fragment 403 kB na wykresy |
+| `npm run build` | ✅ 487 kB JS (153 kB gzip) + osobny fragment 404 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
 | Podgląd planu (`scripts/planReport.ts`) | ✅ periodyzacja, cardio i izolacja poprawne |
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
@@ -21,6 +21,43 @@ Rozkład testów: `domain/` 250 · `db/` 86 · renderowanie UI 27.
 Środowisko: Node 24.18.0, npm 11.16.0.
 
 ---
+
+## Zmiany 2026-07-29 (sesja piąta)
+
+- [x] **Ekran startowy z gotowym profilem** (`QuickStartScreen` + `PRESET_PROFILE`).
+      Pyta o JEDNĄ rzecz — wagę. Reszta jest w presecie: Ewelina, kobieta, 2000,
+      169 cm, redukcja, aktywność średnia, początkująca, siłownia + basen + bieganie,
+      wszystkie dni, nacisk na dolną część, 60 min, bez kontuzji, dieta bez
+      ograniczeń, gotowanie na zapas bez limitu czasu.
+      Waga świadomie POZA presetem: od niej zależą BMI, BMR, TDEE i jadłospis,
+      więc wartość domyślna dałaby plan policzony dla nieistniejącej osoby.
+      Podana waga trafia w **dwa** miejsca — do profilu jako masa startowa i do
+      pomiarów jako pierwszy wpis; bez drugiego wykres masy startowałby pusty,
+      a adaptacyjny TDEE nie miałby ciągu pomiarów.
+      Pełny kreator zostaje pod `/profil/kreator`.
+- [x] **Cel: tylko redukcja.** Zgłoszone były dwa („redukcja i poprawa kondycji"),
+      ale cel steruje kalorycznością i te dwa dałyby sprzeczne liczby — redukcja
+      to deficyt, kondycja to utrzymanie. Część „kondycja" realizuje struktura
+      tygodnia: najwyżej dwie sesje siłowe, bieganie i basen w każdym tygodniu.
+- [x] **Spacer jako typ aktywności** (`SessionType += 'walk'`) z dystansem w metrach.
+      Występuje wyłącznie w logu, nigdy w planie — generator spacerów nie planuje.
+      Ma **własną serię** na wykresie dystansów (zwalidowany slot 3 `#199e70`):
+      6 km marszu z psem i 6 km biegu to inny wysiłek, zliczenie razem
+      zawyżałoby statystykę biegową.
+- [x] **Zastąpienie zaplanowanego treningu** — pole wyboru „Zamiast zaplanowanego"
+      w panelu dopisywania. Plan zostaje nietknięty, sesja jest oznaczana jako
+      POMINIĘTA, a obok zapisujemy, co faktycznie się stało. Nadpisanie planu
+      skasowałoby informację, że zamiana nastąpiła.
+- [x] **Realizacja planu liczy tylko sesje z planu.** Treningi dopisane poza
+      planem raportowane osobno — spacer z psem w dniu wolnym nie jest wykonaniem
+      zaplanowanej sesji, choć jest aktywnością wartą policzenia. To był błąd
+      wprowadzony razem z dopisywaniem treningów.
+- [x] **`FieldGroup` obok `Field`** — grupy przycisków były owinięte w `<label>`,
+      co sprawiało, że nazwa dostępna przycisku liczyła się z treści całej
+      etykiety: czytnik ekranu odczytywał „Co to było Siłowy Bieganie Pływanie
+      Spacer" zamiast „Siłowy". Poprawione w ~30 miejscach (kreator, edycja
+      profilu, panel dopisywania). Błąd wyszedł z testu, który nie mógł znaleźć
+      przycisku po nazwie.
 
 ## Zmiany 2026-07-29 (sesja czwarta)
 

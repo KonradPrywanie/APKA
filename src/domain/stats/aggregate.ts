@@ -93,8 +93,15 @@ export interface WeeklyDistancePoint {
   weekStart: IsoDate
   runM: number
   swimM: number
+  walkM: number
 }
 
+/**
+ * Dystanse tygodniowe, rozdzielone na dyscypliny.
+ *
+ * Spacer ma własną serię, a nie wpada do biegania: 6 km marszu z psem i 6 km
+ * biegu to inny wysiłek, a zliczenie ich razem zawyżałoby statystykę biegową.
+ */
 export function weeklyDistance(
   logs: readonly SessionLog[],
   cardio: readonly CardioLog[],
@@ -102,7 +109,7 @@ export function weeklyDistance(
   const usable = new Map(
     logs.filter((log) => !log.deletedAt && log.status !== 'skipped').map((log) => [log.id, log]),
   )
-  const buckets = new Map<IsoDate, { runM: number; swimM: number }>()
+  const buckets = new Map<IsoDate, { runM: number; swimM: number; walkM: number }>()
 
   for (const entry of cardio) {
     if (entry.deletedAt) continue
@@ -110,8 +117,9 @@ export function weeklyDistance(
     if (!log) continue
 
     const weekStart = startOfIsoWeek(log.date)
-    const bucket = buckets.get(weekStart) ?? { runM: 0, swimM: 0 }
+    const bucket = buckets.get(weekStart) ?? { runM: 0, swimM: 0, walkM: 0 }
     if (log.type === 'swim') bucket.swimM += entry.distanceM
+    else if (log.type === 'walk') bucket.walkM += entry.distanceM
     else bucket.runM += entry.distanceM
     buckets.set(weekStart, bucket)
   }
@@ -122,6 +130,7 @@ export function weeklyDistance(
     weekStart,
     runM: buckets.get(weekStart)?.runM ?? 0,
     swimM: buckets.get(weekStart)?.swimM ?? 0,
+    walkM: buckets.get(weekStart)?.walkM ?? 0,
   }))
 }
 
@@ -168,19 +177,34 @@ export interface AdherenceSummary {
   done: number
   partial: number
   skipped: number
-  /** Wszystkie zalogowane sesje. */
+  /** Zalogowane sesje POCHODZĄCE Z PLANU. */
   logged: number
   /** Udział wykonanych w całości, 0–100. */
   donePct: number
+  /** Treningi dopisane poza planem — liczone osobno, nie jako realizacja. */
+  extra: number
 }
 
+/**
+ * Realizacja planu.
+ *
+ * Liczy WYŁĄCZNIE sesje powiązane z planem (`plannedSessionId`). Treningi
+ * dopisane poza planem raportujemy osobno: wrzucenie ich do „wykonanych"
+ * zawyżałoby realizację — spacer z psem w dniu wolnym nie jest wykonaniem
+ * zaplanowanej sesji, choć jest aktywnością wartą policzenia.
+ */
 export function adherence(logs: readonly SessionLog[]): AdherenceSummary {
   let done = 0
   let partial = 0
   let skipped = 0
+  let extra = 0
 
   for (const log of logs) {
     if (log.deletedAt) continue
+    if (log.plannedSessionId === null) {
+      extra++
+      continue
+    }
     if (log.status === 'done') done++
     else if (log.status === 'partial') partial++
     else skipped++
@@ -193,6 +217,7 @@ export function adherence(logs: readonly SessionLog[]): AdherenceSummary {
     skipped,
     logged,
     donePct: logged === 0 ? 0 : Math.round((done / logged) * 100),
+    extra,
   }
 }
 

@@ -119,7 +119,11 @@ export function PlanScreen({ profile }: { profile: Profile }) {
         ))}
       </div>
 
-      <ExtraSessionSheet date={extraDate} onClose={() => setExtraDate(null)} />
+      <ExtraSessionSheet
+        date={extraDate}
+        plannedSession={data.sessions.find((s) => s.date === extraDate && s.type !== 'rest')}
+        onClose={() => setExtraDate(null)}
+      />
 
       {/* Ta sama karta obsługuje odnowienie po zakończeniu i regenerację
           w trakcie — oba przypadki przenoszą ciężary i pozycję w cyklu. */}

@@ -150,7 +150,15 @@ export function StatsScreen({ profile }: { profile: Profile }) {
               <StatusTile label="Pominięte" value={plan.skipped} color={CHART.status.skipped} />
             </div>
             <p className="mt-3 text-sm text-[var(--color-text-dim)]">
-              {plan.donePct}% sesji wykonanych w pełni ({plan.logged} zalogowanych).
+              {plan.donePct}% sesji z planu wykonanych w pełni ({plan.logged} zalogowanych).
+              {plan.extra > 0 && (
+                <>
+                  {' '}
+                  Poza planem: {plan.extra}
+                  {plan.extra === 1 ? ' trening' : ' treningi'} — nie wliczane do
+                  realizacji planu.
+                </>
+              )}
             </p>
           </>
         )}
@@ -387,13 +395,15 @@ export function StatsScreen({ profile }: { profile: Profile }) {
         legend={[
           { label: 'Bieganie', color: CHART.series1 },
           { label: 'Pływanie', color: CHART.series2 },
+          { label: 'Spacer', color: CHART.series3 },
         ]}
         table={{
-          headers: ['Tydzień', 'Bieganie [m]', 'Pływanie [m]'],
+          headers: ['Tydzień', 'Bieganie [m]', 'Pływanie [m]', 'Spacer [m]'],
           rows: distance.map((week) => [
             week.weekStart,
             formatThousands(week.runM),
             formatThousands(week.swimM),
+            formatThousands(week.walkM),
           ]),
         }}
       >
@@ -428,6 +438,11 @@ export function StatsScreen({ profile }: { profile: Profile }) {
                           value: `${formatThousands(point.swimM)} m`,
                           color: CHART.series2,
                         },
+                        {
+                          label: 'Spacer',
+                          value: `${formatThousands(point.walkM)} m`,
+                          color: CHART.series3,
+                        },
                       ]}
                     />
                   )
@@ -443,6 +458,13 @@ export function StatsScreen({ profile }: { profile: Profile }) {
               <Bar
                 dataKey="swimM"
                 fill={CHART.series2}
+                radius={[4, 4, 0, 0]}
+                maxBarSize={24}
+                isAnimationActive={false}
+              />
+              <Bar
+                dataKey="walkM"
+                fill={CHART.series3}
                 radius={[4, 4, 0, 0]}
                 maxBarSize={24}
                 isAnimationActive={false}

@@ -11,6 +11,7 @@ import { DietScreen } from '@/features/diet/DietScreen'
 import { ShoppingScreen } from '@/features/shopping/ShoppingScreen'
 import { ProfileScreen } from '@/features/profile/ProfileScreen'
 import { ProfileWizard } from '@/features/profile/ProfileWizard'
+import { QuickStartScreen } from '@/features/profile/QuickStartScreen'
 
 /**
  * Ekran postępów ładowany leniwie.
@@ -32,12 +33,19 @@ export function App() {
 
   if (!state) return <Spinner />
 
-  // Bez profilu nie da się policzyć niczego — kreator jest jedyną drogą.
+  /**
+   * Bez profilu nie da się policzyć niczego.
+   *
+   * Domyślną drogą jest ekran szybkiego startu: profil jest w tej wersji znany
+   * z góry (`PRESET_PROFILE`), więc pytamy tylko o wagę. Pełny kreator zostaje
+   * dostępny pod `/profil/kreator` dla innego profilu.
+   */
   if (!state.profile) {
     return (
       <Routes>
-        <Route path="/profil/nowy" element={<ProfileWizard />} />
-        <Route path="*" element={<Navigate to="/profil/nowy" replace />} />
+        <Route path="/profil/kreator" element={<ProfileWizard />} />
+        <Route path="/start" element={<QuickStartScreen />} />
+        <Route path="*" element={<Navigate to="/start" replace />} />
       </Routes>
     )
   }
@@ -61,7 +69,8 @@ export function App() {
           }
         />
         <Route path="/profil" element={<ProfileScreen profile={profile} />} />
-        <Route path="/profil/nowy" element={<Navigate to="/profil" replace />} />
+        <Route path="/profil/kreator" element={<Navigate to="/profil" replace />} />
+        <Route path="/start" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </AppShell>

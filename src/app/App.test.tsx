@@ -81,16 +81,52 @@ beforeEach(async () => {
  */
 
 describe('bez profilu', () => {
-  it('każda ścieżka prowadzi do kreatora', async () => {
+  it('każda ścieżka prowadzi do ekranu startowego, nie do pełnego kreatora', async () => {
+    renderAt('/zakupy')
+    expect(await screen.findByText('Cześć, Ewelina')).toBeDefined()
+    expect(screen.getByText('Ile teraz ważysz?')).toBeDefined()
+  })
+
+  it('pyta TYLKO o wagę — reszta jest z presetu', async () => {
     renderAt('/')
+    await screen.findByText('Ile teraz ważysz?')
+
+    expect(screen.getByText('Reszta jest już ustawiona')).toBeDefined()
+    // Jedno pole liczbowe: waga.
+    expect(screen.getAllByRole('spinbutton')).toHaveLength(1)
+    // Bez wagi nie da się ruszyć dalej.
+    expect(screen.getByRole('button', { name: 'Zaczynamy' })).toHaveProperty('disabled', true)
+  })
+
+  it('KRYTYCZNE: waga trafia do profilu I do pomiarów', async () => {
+    renderAt('/')
+    await screen.findByText('Ile teraz ważysz?')
+
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '64.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Zaczynamy' }))
+
+    await waitFor(async () => {
+      const profile = await profileRepo.get()
+      expect(profile?.name).toBe('Ewelina')
+      expect(profile?.startWeightKg).toBe(64.5)
+      expect(profile?.goal).toBe('cut')
+      expect(profile?.emphasis).toBe('lowerBody')
+    })
+
+    // Bez wpisu w pomiarach wykres masy startowałby pusty, a adaptacyjny
+    // TDEE nie miałby od czego liczyć.
+    const entries = await weightRepo.all()
+    expect(entries).toHaveLength(1)
+    expect(entries[0]?.weightKg).toBe(64.5)
+    expect(entries[0]?.date).toBe(todayIso())
+  })
+
+  it('pełny kreator pozostaje dostępny pod własnym adresem', async () => {
+    renderAt('/profil/kreator')
     expect(await screen.findByText('Dane podstawowe')).toBeDefined()
     // Disclaimer medyczny musi być widoczny w pierwszym kroku.
     expect(screen.getByText('To nie jest porada medyczna')).toBeDefined()
-  })
-
-  it('kreator startuje od pierwszego kroku i pokazuje licznik', async () => {
-    renderAt('/zakupy')
-    expect(await screen.findByText('Krok 1 z 7')).toBeDefined()
+    expect(screen.getByText('Krok 1 z 7')).toBeDefined()
   })
 })
 
@@ -225,7 +261,7 @@ describe('ekran Plan', () => {
     expect(week0.length).toBeGreaterThan(0)
   })
 
-  it('KRYTYCZNE: dopisany trening trafia do logu z datą wskazanego dnia', async () => {
+  it('KRYTYCZNE: spacer z metrami trafia do logu z datą wskazanego dnia', async () => {
     const profile = await seedProfile()
     const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
     const week0 = await planRepo.sessionsForWeek(plan.id, 0)
@@ -238,16 +274,94 @@ describe('ekran Plan', () => {
     fireEvent.click(screen.getAllByText('+ Dopisz trening poza planem')[2] as HTMLElement)
     expect(await screen.findByText(/Trening poza planem —/)).toBeDefined()
 
-    const durationInput = screen.getAllByRole('spinbutton')[0] as HTMLElement
-    fireEvent.change(durationInput, { target: { value: '45' } })
+    // Domyślnie spacer: pierwsze pole to dystans w metrach.
+    expect(screen.getByText(/Ile metrów przeszłaś/)).toBeDefined()
+    fireEvent.change(screen.getAllByRole('spinbutton')[0] as HTMLElement, {
+      target: { value: '4500' },
+    })
     fireEvent.click(screen.getByText('Zapisz trening'))
 
     await waitFor(async () => {
       const logs = await sessionLogRepo.byDate(thirdDay!.date)
       const extra = logs.filter((log) => log.plannedSessionId === null)
       expect(extra).toHaveLength(1)
-      expect(extra[0]?.durationMin).toBe(45)
+      expect(extra[0]?.type).toBe('walk')
+      const cardio = await sessionLogRepo.cardioForSession(extra[0]!.id)
+      expect(cardio?.distanceM).toBe(4500)
     })
+  })
+
+  it('trening siłowy poza planem zapisuje się z czasem, bez dystansu', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+
+    renderAt('/plan')
+    await screen.findByText(/Wersja 1 · 4 tygodni/)
+    fireEvent.click(screen.getAllByText('+ Dopisz trening poza planem')[0] as HTMLElement)
+    await screen.findByText(/Trening poza planem —/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Siłowy' }))
+    fireEvent.change(screen.getAllByRole('spinbutton')[0] as HTMLElement, {
+      target: { value: '50' },
+    })
+    fireEvent.click(screen.getByText('Zapisz trening'))
+
+    await waitFor(async () => {
+      const logs = await sessionLogRepo.byDate(week0[0]!.date)
+      const extra = logs.filter((log) => log.plannedSessionId === null)
+      expect(extra).toHaveLength(1)
+      expect(extra[0]?.type).toBe('strength')
+      expect(extra[0]?.durationMin).toBe(50)
+    })
+  })
+
+  it('KRYTYCZNE: spacer może zastąpić zaplanowany trening', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+    const trainingIndex = week0.findIndex((s) => s.type !== 'rest')
+    expect(trainingIndex).toBeGreaterThanOrEqual(0)
+    const planned = week0[trainingIndex]!
+
+    renderAt('/plan')
+    await screen.findByText(/Wersja 1 · 4 tygodni/)
+    fireEvent.click(
+      screen.getAllByText('+ Dopisz trening poza planem')[trainingIndex] as HTMLElement,
+    )
+    await screen.findByText(/Trening poza planem —/)
+
+    // Opcja zamiany pojawia się tylko na dniu z zaplanowaną sesją.
+    fireEvent.click(screen.getByText(/Zamiast zaplanowanego:/))
+    fireEvent.change(screen.getAllByRole('spinbutton')[0] as HTMLElement, {
+      target: { value: '3000' },
+    })
+    fireEvent.click(screen.getByText('Zapisz trening'))
+
+    await waitFor(async () => {
+      const logs = await sessionLogRepo.byDate(planned.date)
+      // Plan zostaje w historii oznaczony jako pominięty…
+      const fromPlan = logs.find((log) => log.plannedSessionId === planned.id)
+      expect(fromPlan?.status).toBe('skipped')
+      // …a obok jest zapis tego, co faktycznie się stało.
+      expect(logs.filter((log) => log.plannedSessionId === null)).toHaveLength(1)
+    })
+  })
+
+  it('na dniu odpoczynku nie ma opcji zamiany zaplanowanego treningu', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+    const restIndex = week0.findIndex((s) => s.type === 'rest')
+
+    renderAt('/plan')
+    await screen.findByText(/Wersja 1 · 4 tygodni/)
+
+    if (restIndex >= 0) {
+      fireEvent.click(screen.getAllByText('+ Dopisz trening poza planem')[restIndex] as HTMLElement)
+      await screen.findByText(/Trening poza planem —/)
+      expect(screen.queryByText(/Zamiast zaplanowanego:/)).toBeNull()
+    }
   })
 
   it('dopisany trening pokazuje się pod swoim dniem', async () => {
@@ -331,28 +445,59 @@ describe('ekran Postępy', () => {
   })
 
   it('pokazuje realizację planu ze statusami opisanymi słownie', async () => {
-    await seedProfile()
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+
     await sessionLogRepo.record({
-      plannedSessionId: null,
-      date: todayIso(),
+      plannedSessionId: week0[0]!.id,
+      date: week0[0]!.date,
       type: 'strength',
       status: 'done',
     })
     await sessionLogRepo.record({
-      plannedSessionId: null,
-      date: todayIso(),
+      plannedSessionId: week0[1]!.id,
+      date: week0[1]!.date,
       type: 'run',
       status: 'skipped',
     })
 
     renderAt('/postepy')
     await screen.findByText('Realizacja planu')
+    // Plan startuje dziś, więc część jego dni wypada w przyszłość i domyślny
+    // zakres 30 dni wstecz by je odfiltrował.
+    fireEvent.click(screen.getByRole('button', { name: 'wszystko' }))
 
     // Kolor statusu nigdy nie występuje sam — zawsze z etykietą.
     expect(screen.getByText('Wykonane')).toBeDefined()
     expect(screen.getByText('Częściowo')).toBeDefined()
     expect(screen.getByText('Pominięte')).toBeDefined()
-    expect(screen.getByText(/50% sesji wykonanych w pełni \(2 zalogowanych\)/)).toBeDefined()
+    expect(await screen.findByText(/50% sesji z planu wykonanych w pełni/)).toBeDefined()
+  })
+
+  it('KRYTYCZNE: treningi poza planem raportowane osobno, nie jako realizacja', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+
+    await sessionLogRepo.record({
+      plannedSessionId: week0[0]!.id,
+      date: week0[0]!.date,
+      type: 'strength',
+      status: 'done',
+    })
+    await sessionLogRepo.recordCardio(
+      { plannedSessionId: null, date: week0[1]!.date, type: 'walk', status: 'done' },
+      { distanceM: 4500, durationSec: 2700 },
+    )
+
+    renderAt('/postepy')
+    await screen.findByText('Realizacja planu')
+    fireEvent.click(screen.getByRole('button', { name: 'wszystko' }))
+
+    // Realizacja z planu to 100% (jedna sesja, wykonana), a spacer obok.
+    expect(await screen.findByText(/100% sesji z planu wykonanych w pełni/)).toBeDefined()
+    expect(screen.getByText(/Poza planem: 1 trening/)).toBeDefined()
   })
 
   it('pokazuje trend masy i pozwala przełączyć na tabelę', async () => {
@@ -445,7 +590,7 @@ describe('ekran Profil', () => {
     expect(await db.plannedSessions.count()).toBe(0)
   })
 
-  it('po resecie aplikacja wraca do kreatora bez przeładowania', async () => {
+  it('po resecie aplikacja wraca do ekranu startowego bez przeładowania', async () => {
     await seedProfile()
     renderAt('/profil')
     await screen.findByText('Konrad')
@@ -453,8 +598,8 @@ describe('ekran Profil', () => {
     fireEvent.click(screen.getByText('Wyczyść wszystkie dane'))
     fireEvent.click(await screen.findByText('Tak, usuń wszystko i zacznij od nowa'))
 
-    // `App` obserwuje profil na żywo — kreator pojawia się sam.
-    expect(await screen.findByText('Dane podstawowe')).toBeDefined()
+    // `App` obserwuje profil na żywo — ekran startowy pojawia się sam.
+    expect(await screen.findByText('Ile teraz ważysz?')).toBeDefined()
   })
 
   it('pokazuje kontuzje i alergie jako twarde wykluczenia', async () => {

@@ -121,6 +121,7 @@ export const SESSION_TYPE_LABELS: Record<SessionType, string> = {
   strength: 'Trening siłowy',
   run: 'Bieganie',
   swim: 'Pływanie',
+  walk: 'Spacer',
   rest: 'Odpoczynek',
 }
 

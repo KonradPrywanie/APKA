@@ -45,6 +45,7 @@ import {
   ChipRadio,
   DateInput,
   Field,
+  FieldGroup,
   NumberInput,
   SectionTitle,
   Stat,
@@ -274,7 +275,7 @@ function StepBasics({ draft, patch }: StepProps) {
           <TextInput value={draft.name} onChange={(name) => patch({ name })} placeholder="np. Konrad" />
         </Field>
 
-        <Field label="Płeć" hint="Wpływa na wzór BMR i minimalny bezpieczny poziom kalorii.">
+        <FieldGroup label="Płeć" hint="Wpływa na wzór BMR i minimalny bezpieczny poziom kalorii.">
           <ChipRadio<Sex>
             columns={2}
             value={draft.sex}
@@ -284,7 +285,7 @@ function StepBasics({ draft, patch }: StepProps) {
               { value: 'female', label: 'Kobieta' },
             ]}
           />
-        </Field>
+        </FieldGroup>
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Rok urodzenia">
@@ -378,21 +379,21 @@ function StepActivity({ draft, patch }: StepProps) {
       </SectionTitle>
 
       <div className="grid gap-4">
-        <Field label="Poziom aktywności">
+        <FieldGroup label="Poziom aktywności">
           <ChipRadio<ActivityLevel>
             value={draft.activityLevel}
             onChange={(activityLevel) => patch({ activityLevel })}
             options={activityOptions()}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Doświadczenie treningowe" hint="Filtruje ćwiczenia i tempo progresji.">
+        <FieldGroup label="Doświadczenie treningowe" hint="Filtruje ćwiczenia i tempo progresji.">
           <ChipRadio<Experience>
             value={draft.experience}
             onChange={(experience) => patch({ experience })}
             options={optionsFrom(EXPERIENCE_LABELS)}
           />
-        </Field>
+        </FieldGroup>
       </div>
     </>
   )
@@ -406,15 +407,15 @@ function StepTraining({ draft, patch }: StepProps) {
       </SectionTitle>
 
       <div className="grid gap-4">
-        <Field label="Dostępny sprzęt" hint="Wybierz wszystko, do czego masz dostęp.">
+        <FieldGroup label="Dostępny sprzęt" hint="Wybierz wszystko, do czego masz dostęp.">
           <ChipMulti<Equipment>
             values={draft.equipment}
             onChange={(equipment) => patch({ equipment })}
             options={optionsFrom(EQUIPMENT_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Dni, w które możesz trenować" hint="Zaznacz wszystkie, które wchodzą w grę.">
+        <FieldGroup label="Dni, w które możesz trenować" hint="Zaznacz wszystkie, które wchodzą w grę.">
           <ChipMulti<string>
             values={draft.availableDays.map(String)}
             onChange={(values) =>
@@ -425,7 +426,7 @@ function StepTraining({ draft, patch }: StepProps) {
               label: WEEKDAY_LABELS[d],
             }))}
           />
-        </Field>
+        </FieldGroup>
 
         <Callout title={`Plan ułoży ${derivedWeeklySessions(draft.activityLevel, draft.experience)} sesje w tygodniu`}>
           Liczba wynika z Twojego poziomu aktywności i doświadczenia — nie pytamy
@@ -434,7 +435,7 @@ function StepTraining({ draft, patch }: StepProps) {
           dostaje najwyżej dwie sesje.
         </Callout>
 
-        <Field
+        <FieldGroup
           label="Na co nacisk"
           hint="Rozkład objętości między górą i dołem ciała. Ćwiczenia są te same — zmienia się, ile ich przypada na którą partię."
         >
@@ -447,9 +448,9 @@ function StepTraining({ draft, patch }: StepProps) {
               hint: EMPHASIS_HINTS[value],
             }))}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field
+        <FieldGroup
           label="Czas jednej sesji"
           hint="45 vs 90 minut to zupełnie inny plan przy tych samych dniach."
         >
@@ -464,7 +465,7 @@ function StepTraining({ draft, patch }: StepProps) {
               { value: '90', label: '90 min' },
             ]}
           />
-        </Field>
+        </FieldGroup>
       </div>
     </>
   )
@@ -524,7 +525,7 @@ function StepCardio({ draft, patch }: StepProps) {
 
         {hasPool && (
           <>
-            <Field label="Długość basenu">
+            <FieldGroup label="Długość basenu">
               <ChipRadio<string>
                 columns={2}
                 value={String(draft.swimPoolLengthM)}
@@ -534,7 +535,7 @@ function StepCardio({ draft, patch }: StepProps) {
                   { value: '50', label: '50 m' },
                 ]}
               />
-            </Field>
+            </FieldGroup>
 
             <Field
               label="Ile długości przepływasz bez przerwy"
@@ -551,14 +552,14 @@ function StepCardio({ draft, patch }: StepProps) {
               />
             </Field>
 
-            <Field label="Jakim stylem" hint="Ten styl trafi do planu.">
+            <FieldGroup label="Jakim stylem" hint="Ten styl trafi do planu.">
               <ChipRadio<SwimStroke>
                 columns={2}
                 value={draft.swimStroke}
                 onChange={(swimStroke) => patch({ swimStroke })}
                 options={optionsFrom(SWIM_STROKE_LABELS)}
               />
-            </Field>
+            </FieldGroup>
           </>
         )}
       </div>
@@ -596,22 +597,22 @@ function StepDiet({ draft, patch }: StepProps) {
       </SectionTitle>
 
       <div className="grid gap-4">
-        <Field label="Styl diety">
+        <FieldGroup label="Styl diety">
           <ChipRadio<DietStyle>
             columns={2}
             value={draft.dietStyle}
             onChange={(dietStyle) => patch({ dietStyle })}
             options={optionsFrom(DIET_STYLE_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Alergie i nietolerancje">
+        <FieldGroup label="Alergie i nietolerancje">
           <ChipMulti<Allergen>
             values={draft.allergens}
             onChange={(allergens) => patch({ allergens })}
             options={optionsFrom(ALLERGEN_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
         <Field
           label="Czego nie jesz"
@@ -624,15 +625,15 @@ function StepDiet({ draft, patch }: StepProps) {
           />
         </Field>
 
-        <Field label="Styl gotowania">
+        <FieldGroup label="Styl gotowania">
           <ChipRadio<PrepStyle>
             value={draft.prepStyle}
             onChange={(prepStyle) => patch({ prepStyle })}
             options={optionsFrom(PREP_STYLE_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Czas na gotowanie w dzień powszedni">
+        <FieldGroup label="Czas na gotowanie w dzień powszedni">
           <ChipRadio<string>
             columns={2}
             value={String(draft.cookingMinutes)}
@@ -644,7 +645,7 @@ function StepDiet({ draft, patch }: StepProps) {
               { value: '90', label: 'bez limitu' },
             ]}
           />
-        </Field>
+        </FieldGroup>
       </div>
     </>
   )

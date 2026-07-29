@@ -10,6 +10,10 @@ import {
 
 const NOW = '2026-08-01T10:00:00.000Z'
 
+/**
+ * Log sesji Z PLANU — `plannedSessionId` jest ustawione.
+ * Do treningów poza planem służy `extraLog()`.
+ */
 function log(
   id: string,
   date: string,
@@ -19,7 +23,7 @@ function log(
 ): SessionLog {
   return {
     id,
-    plannedSessionId: null,
+    plannedSessionId: `ps-${id}`,
     date,
     type,
     status,
@@ -27,6 +31,16 @@ function log(
     updatedAt: NOW,
     deletedAt: deleted ? NOW : null,
   }
+}
+
+/** Log treningu dopisanego poza planem. */
+function extraLog(
+  id: string,
+  date: string,
+  type: SessionType = 'walk',
+  deleted = false,
+): SessionLog {
+  return { ...log(id, date, 'done', type, deleted), plannedSessionId: null }
 }
 
 function set(
@@ -182,16 +196,31 @@ describe('weeklyVolume', () => {
 })
 
 describe('weeklyDistance', () => {
-  it('rozdziela bieganie od pływania', () => {
+  it('rozdziela bieganie, pływanie i spacer', () => {
     const logs = [
       log('l1', '2026-08-04', 'done', 'run'),
       log('l2', '2026-08-06', 'done', 'swim'),
+      extraLog('l3', '2026-08-07', 'walk'),
     ]
-    const entries = [cardio('l1', 6000), cardio('l2', 1200)]
+    const entries = [cardio('l1', 6000), cardio('l2', 1200), cardio('l3', 4500)]
 
     const weeks = weeklyDistance(logs, entries)
     expect(weeks).toHaveLength(1)
-    expect(weeks[0]).toMatchObject({ weekStart: '2026-08-03', runM: 6000, swimM: 1200 })
+    expect(weeks[0]).toMatchObject({
+      weekStart: '2026-08-03',
+      runM: 6000,
+      swimM: 1200,
+      walkM: 4500,
+    })
+  })
+
+  it('KRYTYCZNE: spacer nie wpada do biegania', () => {
+    // 6 km marszu z psem i 6 km biegu to inny wysiłek — zliczenie razem
+    // zawyżałoby statystykę biegową.
+    const logs = [extraLog('l1', '2026-08-04', 'walk')]
+    const weeks = weeklyDistance(logs, [cardio('l1', 6000)])
+    expect(weeks[0]?.walkM).toBe(6000)
+    expect(weeks[0]?.runM).toBe(0)
   })
 
   it('sumuje kilka sesji w tygodniu', () => {
@@ -219,6 +248,11 @@ describe('weeklyDistance', () => {
     ]
     const weeks = weeklyDistance(logs, [cardio('l1', 9999), cardio('l2', 5000, true)])
     expect(weeks).toEqual([])
+  })
+
+  it('uzupełnia spacer zerem w tygodniach bez spaceru', () => {
+    const logs = [log('l1', '2026-08-04', 'done', 'run')]
+    expect(weeklyDistance(logs, [cardio('l1', 5000)])[0]?.walkM).toBe(0)
   })
 })
 
@@ -273,7 +307,32 @@ describe('adherence', () => {
       skipped: 1,
       logged: 4,
       donePct: 50,
+      extra: 0,
     })
+  })
+
+  it('KRYTYCZNE: treningi poza planem nie wliczają się do realizacji', () => {
+    // Spacer z psem w dniu wolnym nie jest wykonaniem zaplanowanej sesji.
+    // Wrzucenie go do „wykonanych" zawyżałoby realizację planu.
+    const logs = [
+      log('l1', '2026-08-03', 'done'),
+      log('l2', '2026-08-04', 'skipped'),
+      extraLog('e1', '2026-08-05', 'walk'),
+      extraLog('e2', '2026-08-06', 'run'),
+    ]
+    expect(adherence(logs)).toEqual({
+      done: 1,
+      partial: 0,
+      skipped: 1,
+      logged: 2,
+      donePct: 50,
+      extra: 2,
+    })
+  })
+
+  it('same treningi poza planem dają zerową realizację, ale są policzone', () => {
+    const logs = [extraLog('e1', '2026-08-03'), extraLog('e2', '2026-08-04')]
+    expect(adherence(logs)).toMatchObject({ logged: 0, donePct: 0, extra: 2 })
   })
 
   it('pomija wpisy wycofane', () => {
@@ -282,6 +341,13 @@ describe('adherence', () => {
   })
 
   it('brak danych nie dzieli przez zero', () => {
-    expect(adherence([])).toEqual({ done: 0, partial: 0, skipped: 0, logged: 0, donePct: 0 })
+    expect(adherence([])).toEqual({
+      done: 0,
+      partial: 0,
+      skipped: 0,
+      logged: 0,
+      donePct: 0,
+      extra: 0,
+    })
   })
 })

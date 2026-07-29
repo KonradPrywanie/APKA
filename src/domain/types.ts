@@ -238,7 +238,13 @@ export interface Exercise {
 
 // ─────────────────────────────────────────── Trening — plan
 
-export type SessionType = 'strength' | 'run' | 'swim' | 'rest'
+/**
+ * `walk` (spacer) występuje WYŁĄCZNIE w logu, nigdy w planie — dlatego nie ma
+ * odpowiadającego mu wariantu w `SessionPayload`. Generator nie planuje spacerów,
+ * ale spacer z psem to realna aktywność, która powinna liczyć się do dystansów.
+ * Wrzucenie go do biegania fałszowałoby statystyki biegowe.
+ */
+export type SessionType = 'strength' | 'run' | 'swim' | 'walk' | 'rest'
 
 /** 3 tygodnie akumulacji + 1 deload. Progresja liniowa przez 12 tyg. nie działa. */
 export type MesocyclePhase = 'accumulation' | 'deload' | 'taper'

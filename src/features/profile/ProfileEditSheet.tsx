@@ -44,6 +44,7 @@ import {
   ChipRadio,
   DateInput,
   Field,
+  FieldGroup,
   NumberInput,
   Sheet,
 } from '@/components/ui'
@@ -164,7 +165,7 @@ export function ProfileEditSheet({
   return (
     <Sheet open={open} title="Zmień profil" onClose={onClose}>
       <div className="grid gap-4">
-        <Field label="Cel">
+        <FieldGroup label="Cel">
           <ChipRadio<Goal>
             value={draft.goal}
             onChange={(goal) => patch({ goal })}
@@ -174,7 +175,7 @@ export function ProfileEditSheet({
               hint: GOAL_HINTS[value],
             }))}
           />
-        </Field>
+        </FieldGroup>
 
         {draft.goal === 'event' && (
           <Field label="Data zawodów" hint="Plan zostanie policzony wstecz od tej daty.">
@@ -186,31 +187,31 @@ export function ProfileEditSheet({
           </Field>
         )}
 
-        <Field label="Poziom aktywności">
+        <FieldGroup label="Poziom aktywności">
           <ChipRadio<ActivityLevel>
             value={draft.activityLevel}
             onChange={(activityLevel) => patch({ activityLevel })}
             options={activityOptions()}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Doświadczenie">
+        <FieldGroup label="Doświadczenie">
           <ChipRadio<Experience>
             value={draft.experience}
             onChange={(experience) => patch({ experience })}
             options={optionsFrom(EXPERIENCE_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Dostępny sprzęt">
+        <FieldGroup label="Dostępny sprzęt">
           <ChipMulti<Equipment>
             values={draft.equipment}
             onChange={(equipment) => patch({ equipment })}
             options={optionsFrom(EQUIPMENT_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Dni, w które możesz trenować">
+        <FieldGroup label="Dni, w które możesz trenować">
           <ChipMulti<string>
             values={draft.availableDays.map(String)}
             onChange={(values) => patch({ availableDays: values.map(Number) as Weekday[] })}
@@ -219,7 +220,7 @@ export function ProfileEditSheet({
               label: WEEKDAY_LABELS[d],
             }))}
           />
-        </Field>
+        </FieldGroup>
 
         <Callout
           title={`Plan ułoży ${derivedWeeklySessions(draft.activityLevel, draft.experience)} sesje w tygodniu`}
@@ -228,7 +229,7 @@ export function ProfileEditSheet({
           najwyżej dwie sesje, żeby bieganie i basen weszły w każdym tygodniu.
         </Callout>
 
-        <Field label="Na co nacisk" hint="Rozkład objętości między górą i dołem ciała.">
+        <FieldGroup label="Na co nacisk" hint="Rozkład objętości między górą i dołem ciała.">
           <ChipRadio<TrainingEmphasis>
             value={draft.emphasis}
             onChange={(emphasis) => patch({ emphasis })}
@@ -238,9 +239,9 @@ export function ProfileEditSheet({
               hint: EMPHASIS_HINTS[value],
             }))}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Czas jednej sesji">
+        <FieldGroup label="Czas jednej sesji">
           <ChipRadio<string>
             columns={2}
             value={String(draft.sessionMinutes)}
@@ -252,7 +253,7 @@ export function ProfileEditSheet({
               { value: '90', label: '90 min' },
             ]}
           />
-        </Field>
+        </FieldGroup>
 
         {draft.equipment.includes('running') && (
           <>
@@ -290,7 +291,7 @@ export function ProfileEditSheet({
 
         {draft.equipment.includes('pool') && (
           <>
-            <Field label="Długość basenu">
+            <FieldGroup label="Długość basenu">
               <ChipRadio<string>
                 columns={2}
                 value={String(draft.swimPoolLengthM)}
@@ -300,7 +301,7 @@ export function ProfileEditSheet({
                   { value: '50', label: '50 m' },
                 ]}
               />
-            </Field>
+            </FieldGroup>
             <Field label="Ile długości przepływasz bez przerwy">
               <NumberInput
                 value={draft.swimLaps}
@@ -310,24 +311,24 @@ export function ProfileEditSheet({
                 suffix="dł."
               />
             </Field>
-            <Field label="Jakim stylem">
+            <FieldGroup label="Jakim stylem">
               <ChipRadio<SwimStroke>
                 columns={2}
                 value={draft.swimStroke}
                 onChange={(swimStroke) => patch({ swimStroke })}
                 options={optionsFrom(SWIM_STROKE_LABELS)}
               />
-            </Field>
+            </FieldGroup>
           </>
         )}
 
-        <Field label="Kontuzje i ograniczenia">
+        <FieldGroup label="Kontuzje i ograniczenia">
           <ChipMulti<Injury>
             values={draft.injuries}
             onChange={(injuries) => patch({ injuries })}
             options={optionsFrom(INJURY_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
         <div className="grid grid-cols-2 gap-3">
           <Field label="Wzrost">
@@ -352,22 +353,22 @@ export function ProfileEditSheet({
           </Field>
         </div>
 
-        <Field label="Styl diety">
+        <FieldGroup label="Styl diety">
           <ChipRadio<DietStyle>
             columns={2}
             value={draft.dietStyle}
             onChange={(dietStyle) => patch({ dietStyle })}
             options={optionsFrom(DIET_STYLE_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Alergie i nietolerancje">
+        <FieldGroup label="Alergie i nietolerancje">
           <ChipMulti<Allergen>
             values={draft.allergens}
             onChange={(allergens) => patch({ allergens })}
             options={optionsFrom(ALLERGEN_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
         <Field label="Czego nie jesz" hint="Po przecinku.">
           <input
@@ -378,15 +379,15 @@ export function ProfileEditSheet({
           />
         </Field>
 
-        <Field label="Styl gotowania">
+        <FieldGroup label="Styl gotowania">
           <ChipRadio<PrepStyle>
             value={draft.prepStyle}
             onChange={(prepStyle) => patch({ prepStyle })}
             options={optionsFrom(PREP_STYLE_LABELS)}
           />
-        </Field>
+        </FieldGroup>
 
-        <Field label="Czas na gotowanie w dzień powszedni">
+        <FieldGroup label="Czas na gotowanie w dzień powszedni">
           <ChipRadio<string>
             columns={2}
             value={String(draft.cookingMinutes)}
@@ -398,7 +399,7 @@ export function ProfileEditSheet({
               { value: '90', label: 'bez limitu' },
             ]}
           />
-        </Field>
+        </FieldGroup>
 
         <Field
           label="Nadpisz cel kaloryczny"
