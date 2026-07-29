@@ -3,6 +3,11 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { Macros, MealSlot, NutritionTargets, PlannedMeal, Profile } from '@/domain/types'
 import type { ScaledMeal } from '@/domain/diet/scaling'
 import { SWEET_SNACK, SWEET_SNACK_LABEL } from '@/domain/diet/sweetSnack'
+import {
+  dishCategory,
+  DISH_CATEGORY_LABELS,
+  type DishCategory,
+} from '@/domain/diet/category'
 import { dietRepo, MEAL_SLOT_ORDER } from '@/db/dietRepo'
 import { mealLogRepo } from '@/db/repositories'
 import { shoppingRepo } from '@/db/shoppingRepo'
@@ -70,9 +75,29 @@ export function DietDayPanel({
     data.logs.filter((l) => l.plannedMealId).map((l) => [l.plannedMealId as string, l]),
   )
 
+  /**
+   * Suma zaplanowanych posiłków plus rezerwa na przekąskę.
+   *
+   * Gdy wychodzi wyraźnie pod celem, to nie błąd wyliczeń, a sufit bazy
+   * przepisów — i użytkowniczka musi to wiedzieć TU, patrząc na jadłospis,
+   * nie tylko w momencie generowania tygodnia.
+   */
+  const plannedKcal =
+    data.meals.reduce((sum, meal) => sum + meal.computed.kcal, 0) + SWEET_SNACK.kcal
+  const shortfall = targets.kcal - plannedKcal
+
   return (
     <div className="grid gap-4">
       <ConsumedCard logs={data.logs} targets={targets} />
+
+      {shortfall > targets.kcal * 0.05 && (
+        <Callout tone="warn" title={`Jadłospis daje ${plannedKcal} z ${targets.kcal} kcal`}>
+          Brakuje {shortfall} kcal. Arkusz przepisów jest planem na około 1600 kcal dziennie
+          i porcje skalujemy najwyżej o 20%, więc przy wyższym celu baza nie ma czym dobić.
+          Możesz dojeść poza planem („Zjadłem coś innego") albo ustawić ręczny cel kaloryczny
+          w profilu.
+        </Callout>
+      )}
 
       <div className="grid gap-2">
         {MEAL_SLOT_ORDER.map((slot) => {
@@ -327,6 +352,21 @@ function SubstituteSheet({
     }
   }
 
+  /**
+   * PEŁNA lista, pogrupowana po kategorii dania.
+   *
+   * Wcześniej było pięć pierwszych pozycji rankingu i nic więcej — a ranking
+   * odpowiada tylko na pytanie „co najlepiej trafia w makra". Wybór posiłku
+   * bywa podejmowany z innego powodu: co jest w domu, na co jest ochota, czy
+   * dziś ma być mięso. Dlatego pokazujemy wszystko, co pasuje do slotu,
+   * z kategorią i kaloriami przy każdej pozycji.
+   *
+   * Grupy ustawiamy w kolejności RANKINGU — kategoria z najlepszą pozycją jest
+   * pierwsza. Kolejność alfabetyczna zepchnęłaby najlepszy zamiennik na koniec
+   * listy, a to on jest domyślną odpowiedzią.
+   */
+  const groups = groupByCategory(options ?? [])
+
   return (
     <Sheet
       open={slot !== null}
@@ -334,8 +374,10 @@ function SubstituteSheet({
       onClose={onClose}
     >
       <p className="mb-3 text-sm text-[var(--color-text-dim)]">
-        Uszeregowane tak, żeby cały dzień nadal trafiał w makra — nie po podobieństwie
-        samego posiłku.
+        {options && options.length > 0
+          ? `Wszystkie przepisy na ten posiłek (${options.length}), pogrupowane po kategorii. ` +
+            'W obrębie grupy pierwszy jest ten, po którym cały dzień najlepiej trafia w makra.'
+          : 'Uszeregowane tak, żeby cały dzień nadal trafiał w makra — nie po podobieństwie samego posiłku.'}
       </p>
 
       {!options ? (
@@ -345,30 +387,65 @@ function SubstituteSheet({
           Brak alternatyw dla tego posiłku przy obecnych wykluczeniach.
         </Callout>
       ) : (
-        <ul className="grid gap-2">
-          {options.map((option) => (
-            <li key={`${option.recipeId}-${option.scale}`}>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => replace(option)}
-                className="w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-left disabled:opacity-50"
-              >
-                <p className="font-medium">
-                  {RECIPES_BY_ID.get(option.recipeId)?.name ?? option.recipeId}
-                </p>
-                <p className="mt-0.5 text-sm text-[var(--color-text-dim)]">
-                  {option.macros.kcal} kcal · {option.macros.proteinG} B ·{' '}
-                  {option.macros.fatG} T · {option.macros.carbsG} W · porcja ×
-                  {pl(option.scale, 2)}
-                </p>
-              </button>
-            </li>
+        <div className="grid gap-4">
+          {groups.map(({ category, items }) => (
+            <div key={category}>
+              <p className="mb-1.5 text-xs tracking-wide text-[var(--color-text-dim)] uppercase">
+                {DISH_CATEGORY_LABELS[category]} · {items.length}
+              </p>
+              <ul className="grid gap-2">
+                {items.map(({ option, rank }) => (
+                  <li key={`${option.recipeId}-${option.scale}`}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => replace(option)}
+                      className="w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-left disabled:opacity-50"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-medium">
+                          {RECIPES_BY_ID.get(option.recipeId)?.name ?? option.recipeId}
+                        </p>
+                        <span className="shrink-0 font-medium">{option.macros.kcal} kcal</span>
+                      </div>
+                      <p className="mt-0.5 text-sm text-[var(--color-text-dim)]">
+                        {option.macros.proteinG} B · {option.macros.fatG} T ·{' '}
+                        {option.macros.carbsG} W · porcja ×{pl(option.scale, 2)}
+                        {rank === 0 && ' · najlepiej trafia w dzienne makro'}
+                      </p>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ))}
-        </ul>
+        </div>
       )}
     </Sheet>
   )
+}
+
+interface CategoryGroup {
+  category: DishCategory
+  /** `rank` to pozycja w rankingu całej listy — zero znaczy „najlepszy zamiennik". */
+  items: { option: ScaledMeal; rank: number }[]
+}
+
+/** Grupuje zamienniki po kategorii, zachowując kolejność rankingową. */
+function groupByCategory(options: readonly ScaledMeal[]): CategoryGroup[] {
+  const groups = new Map<DishCategory, CategoryGroup['items']>()
+
+  options.forEach((option, rank) => {
+    const recipe = RECIPES_BY_ID.get(option.recipeId)
+    const category = recipe ? dishCategory(recipe) : 'grain'
+    const bucket = groups.get(category)
+    if (bucket) bucket.push({ option, rank })
+    else groups.set(category, [{ option, rank }])
+  })
+
+  // Map zachowuje kolejność wstawiania, a wstawiamy w kolejności rankingu —
+  // więc grupa z najlepszym zamiennikiem wychodzi pierwsza bez sortowania.
+  return [...groups.entries()].map(([category, items]) => ({ category, items }))
 }
 
 // ───────────────────────────────────────── Logowanie odstępstwa

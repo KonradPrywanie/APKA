@@ -2,13 +2,30 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { bmi, bmiCategory, nutritionTargets } from '@/domain/calc'
 import { BMI_CATEGORY_LABELS_PL } from '@/domain/calc/bmi'
-import { derivedWeeklySessions } from '@/domain/training/sessionTarget'
+import {
+  FIXED_WEEK_LAYOUT,
+  plannedWeeklySessions,
+  type WeekLayoutDay,
+} from '@/domain/training/schedule'
 import { DEFAULT_PLAN_WEEKS } from '@/domain/training/planGenerator'
 import { todayIso } from '@/domain/dates'
 import { PRESET_PROFILE } from '@/data/presetProfile'
 import { profileRepo, weightRepo } from '@/db/repositories'
-import { EQUIPMENT_LABELS, GOAL_LABELS, EMPHASIS_LABELS } from '@/lib/labels'
-import { formatPace, weeksLabel } from '@/lib/format'
+import { EQUIPMENT_LABELS, GOAL_LABELS, EMPHASIS_LABELS, WEEKDAY_LABELS } from '@/lib/labels'
+import { formatPace, sessionsLabel, weeksLabel } from '@/lib/format'
+
+/**
+ * Nazwy dyscyplin w wierszu „Dni" — krótsze niż `SESSION_TYPE_LABELS`.
+ *
+ * „pon bieganie, wt siłownia" mieści się w jednej linii na telefonie,
+ * „pon Trening siłowy, wt Trening siłowy" już nie. Ta lista jest wyłącznie
+ * o brzmieniu w tym jednym miejscu, dlatego żyje tutaj, a nie w `lib/labels`.
+ */
+const LAYOUT_TYPE_LABELS: Record<WeekLayoutDay['type'], string> = {
+  strength: 'siłownia',
+  run: 'bieganie',
+  swim: 'basen',
+}
 import {
   Button,
   Callout,
@@ -87,10 +104,17 @@ export function QuickStartScreen() {
     }
   }
 
-  const sessions = derivedWeeklySessions(
-    PRESET_PROFILE.activityLevel,
-    PRESET_PROFILE.experience,
-  )
+  /**
+   * Liczbę sesji bierzemy ze STAŁEGO UKŁADU, gdy preset go unosi.
+   *
+   * Wyliczenie z aktywności i doświadczenia opisywałoby plan, którego nie będzie:
+   * dni presetu są podane wprost (pon bieg, wt i czw siłownia, sob basen), więc
+   * to one decydują, ile treningów ma tydzień.
+   */
+  const sessions = plannedWeeklySessions(PRESET_PROFILE)
+  const trainingDays = FIXED_WEEK_LAYOUT.map(
+    (day) => `${WEEKDAY_LABELS[day.dayOfWeek].toLowerCase()} ${LAYOUT_TYPE_LABELS[day.type]}`,
+  ).join(', ')
 
   return (
     <div className="mx-auto flex min-h-full max-w-lg flex-col">
@@ -239,7 +263,13 @@ export function QuickStartScreen() {
             />
             <Row label="Cel" value={GOAL_LABELS[PRESET_PROFILE.goal]} />
             <Row label="Doświadczenie" value="początkująca" />
-            <Row label="Treningi" value={`${sessions} w tygodniu, po ${PRESET_PROFILE.sessionMinutes} min`} />
+            <Row
+              label="Treningi"
+              value={`${sessionsLabel(sessions)} w tygodniu, po ${PRESET_PROFILE.sessionMinutes} min`}
+            />
+            {/* Dni są ustalone, więc podajemy je wprost — „4 sesje w tygodniu"
+                nie mówi, że basen wypada w sobotę, a to jest część planu dnia. */}
+            <Row label="Dni" value={trainingDays} />
             <Row
               label="Sprzęt"
               value={PRESET_PROFILE.equipment.map((e) => EQUIPMENT_LABELS[e]).join(', ')}

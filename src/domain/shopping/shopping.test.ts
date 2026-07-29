@@ -1,224 +1,166 @@
 import { describe, expect, it } from 'vitest'
-import type { Product } from '../types'
-import { PRODUCTS_BY_ID } from '@/data/products'
 import { RECIPES } from '@/data/recipes'
-import { macros } from '../calc/macros'
-import { solveWeek, type DietCatalog } from '../diet/solver'
-import { buildShoppingList, dietWeekToDays, groupByCategory } from './aggregate'
-import { formatAmount, formatNumber, fromGrams, toGrams } from './units'
+import { normalize } from '../text'
+import { solveWeek, type DietCatalog, type DietDay } from '../diet/solver'
+import { buildShoppingList, dietWeekToDays, groupByCategory, type DaySource } from './aggregate'
+import { aisleFor, AISLE_ORDER } from './aisles'
 
-function productOf(id: string): Product {
-  const product = PRODUCTS_BY_ID.get(id)
-  if (!product) throw new Error(`Brak produktu ${id}`)
-  return product
+const CATALOG: DietCatalog = { recipes: RECIPES }
+
+function weekFor(seedBase: string, kcal = 1450) {
+  return solveWeek({
+    targets: {
+      kcal,
+      proteinG: Math.round((kcal * 0.3) / 4),
+      fatG: Math.round((kcal * 0.3) / 9),
+      carbsG: Math.round((kcal * 0.4) / 4),
+    },
+    mealSplit: { lunch: 0.4, afternoon: 0.25, dinner: 0.35 },
+    restrictions: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
+    catalog: CATALOG,
+    seedBase,
+    startDate: '2026-08-01',
+    maxPrepMinutes: 90,
+  })
 }
 
-describe('konwersje jednostek', () => {
-  it('mililitry przeliczamy przez gęstość, nie jeden do jednego', () => {
-    const oil = productOf('olive-oil') // 0,91 g/ml
-    expect(toGrams(100, 'ml', oil)).toBeCloseTo(91, 5)
-    expect(fromGrams(91, oil)).toEqual({ quantity: 100, unit: 'ml' })
+/** Tydzień z przyprawami dołożonymi z katalogu — tak samo jak robi to repozytorium. */
+function daysWithSpices(week: ReturnType<typeof weekFor>): DaySource[] {
+  const out: DaySource[] = []
+  for (const { date, day } of week) {
+    if (!day) continue
+    out.push({
+      date,
+      meals: (day as DietDay).meals.map((meal) => ({
+        ingredients: meal.ingredients,
+        spices: RECIPES.find((r) => r.id === meal.recipeId)?.spices ?? [],
+      })),
+    })
+  }
+  return out
+}
 
-    const milk = productOf('milk-2') // 1,03 g/ml
-    expect(toGrams(1000, 'ml', milk)).toBeCloseTo(1030, 5)
+describe('działy sklepu', () => {
+  it('rozpoznaje dział po nazwie składnika', () => {
+    expect(aisleFor('Pierś z kurczaka')).toBe('Mięso i ryby')
+    expect(aisleFor('Dorsz filet')).toBe('Mięso i ryby')
+    expect(aisleFor('Jogurt naturalny')).toBe('Nabiał i jaja')
+    expect(aisleFor('Chleb żytni razowy')).toBe('Pieczywo')
+    expect(aisleFor('Ryż basmati')).toBe('Kasze, makarony, płatki')
+    expect(aisleFor('Kasza pęczak')).toBe('Kasze, makarony, płatki')
+    expect(aisleFor('Ciecierzyca gotowana')).toBe('Strączkowe i orzechy')
+    expect(aisleFor('Passata')).toBe('Konserwy i sosy')
+    expect(aisleFor('Oliwa z oliwek')).toBe('Tłuszcze')
+    expect(aisleFor('Pomidorki koktajlowe')).toBe('Owoce i warzywa')
   })
 
-  it('sztuki przeliczamy przez masę jednej sztuki', () => {
-    const egg = productOf('egg') // 55 g
-    expect(toGrams(3, 'piece', egg)).toBe(165)
-    expect(fromGrams(165, egg)).toEqual({ quantity: 3, unit: 'piece' })
+  it('KRYTYCZNE: dłuższe słowo kluczowe wygrywa — seler nie jest serem', () => {
+    // Bez tej reguły „ser" trafiałby w „seler", a „mus" w „musztardę".
+    expect(aisleFor('Seler')).toBe('Owoce i warzywa')
+    expect(aisleFor('Ser żółty lekki')).toBe('Nabiał i jaja')
+    expect(aisleFor('Musztarda francuska')).toBe('Konserwy i sosy')
+    // „Mus jabłkowy" ląduje w owocach, bo „jablko" jest dłuższym trafieniem niż
+    // „mus " — dopuszczalne: pozycja jest na liście, tylko o dział dalej.
+    expect(aisleFor('Mus jabłkowy bez cukru')).toBe('Owoce i warzywa')
   })
 
-  it('sztuki zaokrąglamy w górę — nie kupi się 1,4 jajka', () => {
-    const egg = productOf('egg')
-    expect(fromGrams(56, egg).quantity).toBe(2)
-    expect(fromGrams(110, egg).quantity).toBe(2)
-    expect(fromGrams(111, egg).quantity).toBe(3)
+  it('nieznana nazwa idzie do „Inne", nic nie znika po cichu', () => {
+    expect(aisleFor('Nieistniejący wynalazek kuchenny')).toBe('Inne')
+    expect(AISLE_ORDER).toContain('Inne')
   })
 
-  it('łyżki i łyżeczki przeliczamy przez objętość i gęstość', () => {
-    const oil = productOf('olive-oil')
-    expect(toGrams(1, 'tbsp', oil)).toBeCloseTo(15 * 0.91, 5)
-    expect(toGrams(1, 'tsp', oil)).toBeCloseTo(5 * 0.91, 5)
-  })
-
-  it('odrzuca sztuki dla produktu bez zdefiniowanej masy sztuki', () => {
-    expect(() => toGrams(1, 'piece', productOf('rice-white'))).toThrow(RangeError)
-  })
-})
-
-describe('formatAmount', () => {
-  it('przeskakuje na kilogramy powyżej 1000 g', () => {
-    const chicken = productOf('chicken-breast')
-    expect(formatAmount(800, chicken)).toBe('800 g')
-    expect(formatAmount(2300, chicken)).toBe('2,3 kg')
-    expect(formatAmount(1000, chicken)).toBe('1 kg')
-  })
-
-  it('przeskakuje na litry powyżej 1000 ml', () => {
-    const milk = productOf('milk-2')
-    expect(formatAmount(515, milk)).toBe('500 ml')
-    expect(formatAmount(2060, milk)).toBe('2 l')
-  })
-
-  it('sztuki podaje jako sztuki', () => {
-    expect(formatAmount(1100, productOf('egg'))).toBe('20 szt.')
-    expect(formatAmount(480, productOf('banana'))).toBe('4 szt.')
-  })
-
-  it('używa polskiego przecinka i nie zostawia zbędnych zer', () => {
-    expect(formatNumber(2.3)).toBe('2,3')
-    expect(formatNumber(2)).toBe('2')
-    expect(formatNumber(1.25)).toBe('1,25')
-    expect(formatNumber(1.5)).toBe('1,5')
+  it('KRYTYCZNE: cały arkusz mieści się w działach, prawie nic w „Inne"', () => {
+    const names = new Set(RECIPES.flatMap((r) => r.ingredients.map((i) => i.name)))
+    const unknown = [...names].filter((name) => aisleFor(name) === 'Inne')
+    // Kilka nazw może zostać bez działu i to jest dopuszczalne — ale nie 20%.
+    expect(unknown.length, `bez działu: ${unknown.join(', ')}`).toBeLessThan(names.size * 0.1)
   })
 })
 
 describe('buildShoppingList', () => {
-  const catalog: DietCatalog = { recipes: RECIPES, products: PRODUCTS_BY_ID }
-  const week = solveWeek({
-    targets: macros({ kcal: 2207, goal: 'cut', weightKg: 80, heightCm: 180 }).macros,
-    mealSplit: { lunch: 0.4, afternoon: 0.25, dinner: 0.35 },
-    restrictions: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
-    catalog,
-    seedBase: 'zakupy',
-    startDate: '2026-08-03',
-    maxPrepMinutes: 45,
-  })
-  const list = buildShoppingList({
-    weekStart: '2026-08-03',
-    days: dietWeekToDays(week),
-    products: PRODUCTS_BY_ID,
-  })
+  const week = weekFor('zakupy')
+  const list = buildShoppingList({ weekStart: '2026-08-01', days: daysWithSpices(week) })
 
-  it('sumuje ten sam produkt z całego tygodnia', () => {
-    const expected = new Map<string, number>()
+  it('sumuje ten sam składnik z całego tygodnia', () => {
+    const expected = new Map<string, number | null>()
     for (const { day } of week) {
-      for (const meal of day?.meals ?? []) {
+      for (const meal of (day as DietDay | null)?.meals ?? []) {
         for (const ing of meal.ingredients) {
-          expected.set(ing.productId, (expected.get(ing.productId) ?? 0) + ing.grams)
+          const key = `${normalize(ing.name)}|${ing.unit}`
+          const current = expected.get(key)
+          if (ing.amount === null || current === null) expected.set(key, null)
+          else expected.set(key, (current ?? 0) + ing.amount)
         }
       }
     }
 
     for (const item of [...list.items, ...list.pantryItems]) {
-      expect(item.totalG, item.productId).toBe(Math.round(expected.get(item.productId) as number))
+      const key = `${normalize(item.name)}|${item.unit}`
+      if (!expected.has(key)) continue // przyprawy, których nie ma w składnikach
+      const sum = expected.get(key)
+      if (sum === null) expect(item.amount, item.name).toBeNull()
+      else expect(item.amount, item.name).toBeCloseTo(sum as number, 1)
     }
-    expect(list.items.length + list.pantryItems.length).toBe(expected.size)
   })
 
-  it('nie gubi ani nie dubluje żadnego produktu', () => {
-    const ids = [...list.items, ...list.pantryItems].map((i) => i.productId)
-    expect(new Set(ids).size).toBe(ids.length)
+  it('nie dubluje pozycji', () => {
+    const keys = [...list.items, ...list.pantryItems].map((i) => `${normalize(i.name)}|${i.unit}`)
+    expect(new Set(keys).size).toBe(keys.length)
   })
 
-  it('przyprawy i zapasy idą do osobnej sekcji', () => {
-    const pantryIds = list.pantryItems.map((i) => i.productId)
-    expect(pantryIds).toContain('salt')
-    expect(list.items.map((i) => i.productId)).not.toContain('salt')
-
+  it('KRYTYCZNE: pozycje bez gramatury idą do zapasów, nie na wagę', () => {
+    for (const item of list.items) {
+      expect(item.amount, item.name).not.toBeNull()
+      expect(item.amount as number, item.name).toBeGreaterThan(0)
+    }
     for (const item of list.pantryItems) {
-      expect(productOf(item.productId).pantryStaple, item.productId).toBe(true)
-    }
-    for (const item of list.items) {
-      expect(productOf(item.productId).pantryStaple, item.productId).toBe(false)
+      expect(item.amount, item.name).toBeNull()
     }
   })
 
-  it('produkty dyskretne mają całkowitą liczbę sztuk', () => {
-    let checked = 0
-    for (const item of list.items) {
-      const product = productOf(item.productId)
-      if (product.displayUnit !== 'piece') continue
-      checked++
-      expect(Number.isInteger(item.displayQty), product.name).toBe(true)
-      expect(item.displayQty).toBeGreaterThanOrEqual(1)
-      expect(item.totalG % (product.gramsPerPiece as number), product.name).toBe(0)
+  it('przyprawy z przepisów trafiają na listę jako osobny dział', () => {
+    const spices = list.pantryItems.filter((i) => i.category === 'Przyprawy i zioła')
+    expect(spices.length).toBeGreaterThan(3)
+    // Przyprawy są z arkusza, nie wymyślone — każda musi wystąpić w przepisie.
+    const fromRecipes = new Set(RECIPES.flatMap((r) => r.spices.map(normalize)))
+    for (const spice of spices) {
+      expect(fromRecipes.has(normalize(spice.name)), spice.name).toBe(true)
     }
-    expect(checked).toBeGreaterThan(0)
-  })
-
-  it('KRYTYCZNE: pokazuje ilość potrzebną, nie zaokrągloną do opakowań', () => {
-    // Zaokrąglanie w górę do gramatury opakowania („1,8 kg → 2 × 1 kg") mieszało
-    // dwie różne informacje i kazało kupować rzeczy, których kupować nie trzeba.
-    let checked = 0
-    const expected = new Map<string, number>()
-    for (const { day } of week) {
-      for (const meal of day?.meals ?? []) {
-        for (const ing of meal.ingredients) {
-          expected.set(ing.productId, (expected.get(ing.productId) ?? 0) + ing.grams)
-        }
-      }
-    }
-
-    for (const item of list.items) {
-      const product = productOf(item.productId)
-      if (!product.packSizeG) continue
-      checked++
-      expect(item.totalG, product.name).toBe(Math.round(expected.get(item.productId) as number))
-    }
-    expect(checked).toBeGreaterThan(0)
-  })
-
-  it('nie zostawia pozycji o zerowej ilości', () => {
-    for (const item of [...list.items, ...list.pantryItems]) {
-      expect(item.totalG, item.productId).toBeGreaterThan(0)
-      expect(item.displayQty, item.productId).toBeGreaterThan(0)
-    }
-  })
-
-  it('każdy produkt z jadłospisu istnieje w katalogu', () => {
-    expect(list.unknownProductIds).toEqual([])
-  })
-
-  it('zgłasza produkty nieznane, zamiast je po cichu pomijać', () => {
-    const trimmed = new Map(PRODUCTS_BY_ID)
-    trimmed.delete('salt')
-    const result = buildShoppingList({
-      weekStart: '2026-08-03',
-      days: dietWeekToDays(week),
-      products: trimmed,
-    })
-    expect(result.unknownProductIds).toContain('salt')
   })
 
   it('pusty tydzień daje pustą listę, nie wyjątek', () => {
     const empty = buildShoppingList({
-      weekStart: '2026-08-03',
-      days: dietWeekToDays([{ date: '2026-08-03', day: null }]),
-      products: PRODUCTS_BY_ID,
+      weekStart: '2026-08-01',
+      days: dietWeekToDays([{ date: '2026-08-01', day: null }]),
     })
     expect(empty.items).toEqual([])
     expect(empty.pantryItems).toEqual([])
   })
 
   it('lista tygodniowa ma sensowną skalę — kilka kilogramów, nie kilkaset gramów', () => {
-    const totalG = [...list.items].reduce((sum, i) => sum + i.totalG, 0)
+    const totalG = list.items
+      .filter((i) => i.unit === 'g')
+      .reduce((sum, i) => sum + (i.amount ?? 0), 0)
     expect(totalG).toBeGreaterThan(5000)
     expect(totalG).toBeLessThan(40000)
+  })
+
+  it('nie miesza jednostek w jednej pozycji', () => {
+    for (const item of list.items) {
+      expect(['g', 'ml', 'piece'], item.name).toContain(item.unit)
+    }
   })
 })
 
 describe('groupByCategory', () => {
-  const catalog: DietCatalog = { recipes: RECIPES, products: PRODUCTS_BY_ID }
-  const week = solveWeek({
-    targets: macros({ kcal: 2400, goal: 'maintain', weightKg: 80, heightCm: 180 }).macros,
-    mealSplit: { lunch: 0.4, afternoon: 0.25, dinner: 0.35 },
-    restrictions: { style: 'omnivore', allergens: [], dislikedTags: [], excludedProductIds: [] },
-    catalog,
-    seedBase: 'grupy',
-    startDate: '2026-08-03',
-  })
   const list = buildShoppingList({
-    weekStart: '2026-08-03',
-    days: dietWeekToDays(week),
-    products: PRODUCTS_BY_ID,
+    weekStart: '2026-08-01',
+    days: daysWithSpices(weekFor('grupy', 1400)),
   })
 
   it('grupuje bez gubienia pozycji', () => {
     const groups = groupByCategory(list.items)
-    const grouped = groups.flatMap((g) => g.items)
-    expect(grouped).toHaveLength(list.items.length)
+    expect(groups.flatMap((g) => g.items)).toHaveLength(list.items.length)
   })
 
   it('każda pozycja trafia do swojej kategorii', () => {
@@ -232,14 +174,8 @@ describe('groupByCategory', () => {
   it('kolejność działów odpowiada obchodowi sklepu, nie alfabetowi', () => {
     const categories = groupByCategory(list.items).map((g) => g.category)
     const produce = categories.indexOf('Owoce i warzywa')
-    const spices = categories.indexOf('Przyprawy')
-    if (produce !== -1 && spices !== -1) {
-      expect(produce).toBeLessThan(spices)
-    }
+    const grains = categories.indexOf('Kasze, makarony, płatki')
     // Alfabetycznie „Kasze" byłyby przed „Owocami" — sprawdzamy, że nie są.
-    const grains = categories.indexOf('Kasze i makarony')
-    if (produce !== -1 && grains !== -1) {
-      expect(produce).toBeLessThan(grains)
-    }
+    if (produce !== -1 && grains !== -1) expect(produce).toBeLessThan(grains)
   })
 })

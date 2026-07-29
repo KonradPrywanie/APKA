@@ -7,7 +7,7 @@
  *   npx vite-node scripts/planReport.ts
  *   npx vite-node scripts/planReport.ts intermediate cut 1,2,4,5
  */
-import { EXERCISES_BY_ID, EXERCISES } from '@/data/exercises'
+import { WORKOUTS, WORKOUT_EXERCISES_BY_ID } from '@/data/workouts'
 import { DEFAULT_PLAN_WEEKS, generatePlan } from '@/domain/training/planGenerator'
 import { isoWeekday } from '@/domain/dates'
 import type {
@@ -64,7 +64,7 @@ const plan = generatePlan({
   profile,
   // Sobota — pierwszy dzień tygodnia w tej aplikacji.
   startDate: '2026-08-01',
-  exercises: EXERCISES,
+  workouts: WORKOUTS,
   weeks,
   seed: 'podglad',
 })
@@ -95,13 +95,18 @@ for (let weekIndex = 0; weekIndex < plan.weeks; weekIndex++) {
 
     if (session.payload.kind === 'strength') {
       const payload = session.payload as StrengthPayload
-      console.log(`  ${label} SIŁA (${payload.focus}) — ~${payload.estimatedMinutes} min`)
+      console.log(
+        `  ${label} TRENING ${payload.workoutId} (${payload.focus}) — ~${payload.estimatedMinutes} min`,
+      )
       for (const exercise of payload.exercises) {
-        const name = EXERCISES_BY_ID.get(exercise.exerciseId)?.name ?? exercise.exerciseId
+        const meta = WORKOUT_EXERCISES_BY_ID.get(exercise.exerciseId)
+        const name = meta?.name ?? exercise.exerciseId
         const first = exercise.sets[0]
+        const weight = first?.weightKg === null ? meta?.startWeightLabel ?? '—' : `${first?.weightKg} kg`
         console.log(
-          `         ${name.padEnd(32)} ${exercise.sets.length}×${first?.reps} ` +
-            `@RPE ${first?.targetRpe}  przerwa ${exercise.restSec}s`,
+          `         ${name.slice(0, 34).padEnd(35)} ${exercise.sets.length}×${first?.reps}` +
+            `${meta?.perSide ? '/str' : ''}  ${weight}  tempo ${meta?.tempo ?? '?'}  ` +
+            `przerwa ${exercise.restSec}s`,
         )
       }
     } else if (session.payload.kind === 'run') {

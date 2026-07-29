@@ -12,3 +12,5 @@
 *.ico binary
 *.woff binary
 *.woff2 binary
+# Arkusze źródłowe z `data-source/` — z nich generujemy przepisy i treningi.
+*.xlsx binary

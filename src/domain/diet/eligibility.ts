@@ -1,4 +1,6 @@
-import type { DietRestrictions, Product, Recipe } from '../types'
+import type { DietRestrictions, Recipe } from '../types'
+import { normalize } from '../text'
+import { recipeAllergens, recipeDietStyles } from './derive'
 
 /**
  * Filtr twardych wykluczeń.
@@ -6,88 +8,70 @@ import type { DietRestrictions, Product, Recipe } from '../types'
  * Alergeny i styl diety NIE są preferencją do zważenia w funkcji kosztu —
  * są warunkiem koniecznym. Przepis albo wolno zaproponować, albo nie.
  * Dlatego ten filtr jest osobno od solvera i działa przed nim.
+ *
+ * Dane, na których pracuje, są WYLICZANE z nazw składników (`derive.ts`),
+ * bo arkusz przepisów nie deklaruje ani alergenów, ani stylu diety.
  */
 
-/** Usuwa polskie znaki diakrytyczne — użytkownik wpisze „brokuly" albo „brokuły". */
-export function normalize(text: string): string {
-  return text
-    .toLowerCase()
-    .replaceAll('ą', 'a')
-    .replaceAll('ć', 'c')
-    .replaceAll('ę', 'e')
-    .replaceAll('ł', 'l')
-    .replaceAll('ń', 'n')
-    .replaceAll('ó', 'o')
-    .replaceAll('ś', 's')
-    .replaceAll('ź', 'z')
-    .replaceAll('ż', 'z')
-    .trim()
-}
+/** Re-eksport dla wygody wywołujących — definicja żyje w `domain/text.ts`. */
+export { normalize }
 
 export interface IneligibleReason {
   recipeId: string
-  reason: 'dietStyle' | 'allergen' | 'excludedProduct' | 'disliked' | 'missingProduct'
+  reason: 'dietStyle' | 'allergen' | 'disliked'
   detail: string
 }
 
 export function recipeEligibility(
   recipe: Recipe,
-  products: ReadonlyMap<string, Product>,
   restrictions: DietRestrictions,
 ): IneligibleReason | null {
-  if (!recipe.dietStyles.includes(restrictions.style)) {
+  if (!recipeDietStyles(recipe).includes(restrictions.style)) {
     return { recipeId: recipe.id, reason: 'dietStyle', detail: restrictions.style }
   }
 
-  const disliked = restrictions.dislikedTags.map(normalize).filter(Boolean)
   const allergens = new Set(restrictions.allergens)
-  const excluded = new Set(restrictions.excludedProductIds)
-
-  for (const term of disliked) {
-    if (recipe.tags.some((tag) => normalize(tag).includes(term))) {
-      return { recipeId: recipe.id, reason: 'disliked', detail: term }
-    }
-  }
-
-  for (const ing of recipe.ingredients) {
-    const product = products.get(ing.productId)
-    if (!product) {
-      return { recipeId: recipe.id, reason: 'missingProduct', detail: ing.productId }
-    }
-    if (excluded.has(product.id)) {
-      return { recipeId: recipe.id, reason: 'excludedProduct', detail: product.id }
-    }
-    const conflict = product.allergens.find((a) => allergens.has(a))
+  if (allergens.size > 0) {
+    const conflict = recipeAllergens(recipe).find((a) => allergens.has(a))
     if (conflict) {
       return { recipeId: recipe.id, reason: 'allergen', detail: conflict }
     }
-    if (!product.dietStyles.includes(restrictions.style)) {
-      return { recipeId: recipe.id, reason: 'dietStyle', detail: product.id }
-    }
-    const productName = normalize(product.name)
-    const productTags = product.tags.map(normalize)
+  }
+
+  /**
+   * „Czego nie jem" dopasowujemy do nazwy przepisu i nazw składników.
+   *
+   * Wcześniej terminy szły po tagach produktów i przepisów. Tagów nie ma —
+   * arkusz ich nie zawiera — a nazwy składników są dokładniejsze: „twaróg"
+   * wyklucza konkretnie te przepisy, w których twaróg występuje, a nie
+   * wszystko, co ktoś kiedyś otagował jako nabiał.
+   */
+  const disliked = [...restrictions.dislikedTags, ...restrictions.excludedProductIds]
+    .map(normalize)
+    .filter(Boolean)
+
+  if (disliked.length > 0) {
+    const texts = [
+      normalize(recipe.name),
+      ...recipe.ingredients.map((ing) => normalize(ing.name)),
+      ...recipe.spices.map(normalize),
+    ]
     for (const term of disliked) {
-      if (productName.includes(term) || productTags.some((tag) => tag.includes(term))) {
-        return { recipeId: recipe.id, reason: 'disliked', detail: `${term} (${product.id})` }
-      }
+      const hit = texts.find((text) => text.includes(term))
+      if (hit) return { recipeId: recipe.id, reason: 'disliked', detail: term }
     }
   }
 
   return null
 }
 
-export function isRecipeEligible(
-  recipe: Recipe,
-  products: ReadonlyMap<string, Product>,
-  restrictions: DietRestrictions,
-): boolean {
-  return recipeEligibility(recipe, products, restrictions) === null
+export function isRecipeEligible(recipe: Recipe, restrictions: DietRestrictions): boolean {
+  return recipeEligibility(recipe, restrictions) === null
 }
 
 export function eligibleRecipes(
   recipes: readonly Recipe[],
-  products: ReadonlyMap<string, Product>,
   restrictions: DietRestrictions,
 ): Recipe[] {
-  return recipes.filter((r) => isRecipeEligible(r, products, restrictions))
+  return recipes.filter((r) => isRecipeEligible(r, restrictions))
 }

@@ -1,7 +1,11 @@
 import type { IsoDate, ShoppingList, Uuid } from '@/domain/types'
-import { buildShoppingList, type DaySource } from '@/domain/shopping/aggregate'
+import {
+  buildShoppingList,
+  type DaySource,
+  type IngredientSource,
+} from '@/domain/shopping/aggregate'
 import { startOfWeek } from '@/domain/dates'
-import { PRODUCTS_BY_ID } from '@/lib/catalog'
+import { RECIPES_BY_ID } from '@/lib/catalog'
 import { alive, db, newId, stamp } from './db'
 import { dietRepo } from './dietRepo'
 
@@ -22,28 +26,40 @@ export const shoppingRepo = {
     const start = startOfWeek(weekStart)
     const meals = await dietRepo.mealsForWeek(start)
 
-    const byDate = new Map<IsoDate, DaySource>()
+    const byDate = new Map<IsoDate, IngredientSource[]>()
     for (const meal of meals) {
+      /**
+       * Przyprawy dokładamy Z KATALOGU po `recipeId`, a nie z zapisanego posiłku.
+       *
+       * Zapisany posiłek jest migawką gramatur — tego, co trzeba odmierzyć.
+       * Przyprawy nie mają gramatur, więc nie ma czego zamrażać: „oregano"
+       * z arkusza jest tym samym oregano co tydzień. Gdy przepis zniknie
+       * z katalogu, pozycja po prostu nie wnosi przypraw.
+       */
+      const source: IngredientSource = {
+        ingredients: meal.ingredients,
+        spices: RECIPES_BY_ID.get(meal.recipeId)?.spices ?? [],
+      }
       const existing = byDate.get(meal.date)
-      if (existing) (existing.meals as { ingredients: typeof meal.ingredients }[]).push(meal)
-      else byDate.set(meal.date, { date: meal.date, meals: [meal] })
+      if (existing) existing.push(source)
+      else byDate.set(meal.date, [source])
     }
 
-    const draft = buildShoppingList({
-      weekStart: start,
-      days: [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
-      products: PRODUCTS_BY_ID,
-    })
+    const days: DaySource[] = [...byDate.entries()]
+      .map(([date, mealSources]) => ({ date, meals: mealSources }))
+      .sort((a, b) => a.date.localeCompare(b.date))
+
+    const draft = buildShoppingList({ weekStart: start, days })
 
     const previous = await shoppingRepo.forWeek(start)
     const checkedBefore = new Set(
       [...(previous?.items ?? []), ...(previous?.pantryItems ?? [])]
         .filter((item) => item.checked)
-        .map((item) => item.productId),
+        .map((item) => item.name),
     )
-    const restoreChecked = <T extends { productId: string; checked: boolean }>(item: T): T => ({
+    const restoreChecked = <T extends { name: string; checked: boolean }>(item: T): T => ({
       ...item,
-      checked: checkedBefore.has(item.productId),
+      checked: checkedBefore.has(item.name),
     })
 
     const now = stamp()
@@ -69,12 +85,12 @@ export const shoppingRepo = {
     return shoppingRepo.build(weekStart)
   },
 
-  async toggleItem(listId: Uuid, productId: string, checked: boolean): Promise<void> {
+  async toggleItem(listId: Uuid, itemName: string, checked: boolean): Promise<void> {
     const list = await db.shoppingLists.get(listId)
     if (!list || list.deletedAt) return
 
-    const update = <T extends { productId: string; checked: boolean }>(item: T): T =>
-      item.productId === productId ? { ...item, checked } : item
+    const update = <T extends { name: string; checked: boolean }>(item: T): T =>
+      item.name === itemName ? { ...item, checked } : item
 
     await db.shoppingLists.put({
       ...list,

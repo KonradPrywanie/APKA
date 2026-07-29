@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { CardioLog, Exercise, SessionLog, SessionStatus, SetLog } from '../types'
-import { EXERCISES } from '@/data/exercises'
-import { rngFromSeed } from '../rng'
+import type { CardioLog, SessionLog, SessionStatus, SetLog, WorkoutExercise } from '../types'
+import { WORKOUT_A, WORKOUT_EXERCISES_BY_ID } from '@/data/workouts'
 import { isoWeekday } from '../dates'
 import {
   CARDIO_BASELINE_WINDOW_DAYS,
@@ -10,8 +9,7 @@ import {
   toWeightMap,
 } from './history'
 import { weekLoad } from './mesocycle'
-import { selectForPatterns } from './exercises'
-import { strengthSession } from './strength'
+import { plannedWorkoutExercise, workoutSession } from './workout'
 import { planTimeline, planWeekRange, planWeekRanges } from './planGenerator'
 import {
   isRunBaselineComplete,
@@ -373,83 +371,54 @@ describe('weekLoad z przesunięciem bloków', () => {
 //  Zasilanie ciężarów w sesji
 // ════════════════════════════════════════════════════════════════════
 
-describe('strengthSession z ciężarami z historii', () => {
-  const pool: Exercise[] = EXERCISES.filter((e) =>
-    ['bench-press', 'back-squat', 'dumbbell-row', 'plank'].includes(e.id),
-  )
-  const picked = selectForPatterns(
-    pool,
-    ['horizontalPush', 'squat', 'horizontalPull', 'core'],
-    rngFromSeed('seed'),
-  )
+describe('ciężary z historii w sesji z arkusza', () => {
+  const first = WORKOUT_A.slots[0]?.main as WorkoutExercise
+  const bodyweight = [...WORKOUT_EXERCISES_BY_ID.values()].find((e) => e.startWeightKg === null) as WorkoutExercise
 
-  it('bez historii ciężar zostaje nieznany', () => {
-    const session = strengthSession('full', picked, weekLoad(0, 12, 'maintain'), 'intermediate', 120)
-    for (const exercise of session.exercises) {
-      for (const s of exercise.sets) expect(s.weightKg).toBeNull()
+  it('bez historii ciężar jest ten z arkusza, nie zgadnięty', () => {
+    const session = workoutSession({ workout: WORKOUT_A, load: weekLoad(0, 12, 'maintain') })
+    for (const [index, exercise] of session.exercises.entries()) {
+      const source = WORKOUT_A.slots[index]?.main as WorkoutExercise
+      for (const s of exercise.sets) expect(s.weightKg, source.id).toBe(source.startWeightKg)
     }
   })
 
-  it('sadza ciężar z historii jako punkt startowy', () => {
-    const known = new Map([
-      ['bench-press', 85],
-      ['back-squat', 140],
-    ])
-    const session = strengthSession(
-      'full',
-      picked,
-      weekLoad(0, 12, 'maintain'),
-      'intermediate',
-      120,
-      known,
-    )
-    const weightOf = (id: string) =>
-      session.exercises.find((e) => e.exerciseId === id)?.sets[0]?.weightKg
+  it('ćwiczenie z masą własnego ciała zostaje bez ciężaru', () => {
+    expect(bodyweight).toBeDefined()
+    const planned = plannedWorkoutExercise(bodyweight)
+    for (const s of planned.sets) expect(s.weightKg).toBeNull()
+  })
 
-    expect(weightOf('bench-press')).toBe(85)
-    expect(weightOf('back-squat')).toBe(140)
-    // Ćwiczenia bez historii zostają nieznane — nie zgadujemy.
-    expect(weightOf('plank')).toBeNull()
+  it('sadza ciężar z historii jako punkt startowy', () => {
+    const session = workoutSession({
+      workout: WORKOUT_A,
+      load: weekLoad(0, 12, 'maintain'),
+      knownLoads: new Map([[first.id, 47.5]]),
+    })
+    expect(session.exercises[0]?.sets[0]?.weightKg).toBe(47.5)
   })
 
   it('ten sam ciężar trafia do wszystkich tygodni akumulacji', () => {
-    // Plan nie zgaduje, o ile użytkownik urośnie — podniesie to progresja
+    // Plan nie zgaduje, o ile użytkowniczka urośnie — podniesie to progresja
     // z faktycznie zalogowanych serii.
-    const known = new Map([['bench-press', 85]])
+    const known = new Map([[first.id, 40]])
     for (const week of [0, 1, 2, 4, 8]) {
-      const session = strengthSession(
-        'full',
-        picked,
-        weekLoad(week, 12, 'maintain'),
-        'intermediate',
-        120,
-        known,
-      )
-      const weight = session.exercises.find((e) => e.exerciseId === 'bench-press')?.sets[0]?.weightKg
-      expect(weight, `tydzień ${week}`).toBe(85)
+      const load = weekLoad(week, 12, 'maintain')
+      const session = workoutSession({ workout: WORKOUT_A, load, knownLoads: known })
+      const weight = session.exercises[0]?.sets[0]?.weightKg
+      if (load.phase === 'deload') expect(weight, `tydzień ${week}`).toBeLessThan(40)
+      else expect(weight, `tydzień ${week}`).toBe(40)
     }
   })
 
   it('deload obniża obciążenie o 10%, zaokrąglone do kroku', () => {
-    const known = new Map([
-      ['bench-press', 100],
-      ['back-squat', 82.5],
-    ])
-    const deload = strengthSession(
-      'full',
-      picked,
-      weekLoad(3, 12, 'maintain'),
-      'intermediate',
-      120,
-      known,
-    )
-    const weightOf = (id: string) =>
-      deload.exercises.find((e) => e.exerciseId === id)?.sets[0]?.weightKg
-
-    expect(weightOf('bench-press')).toBe(90)
-    // 82,5 × 0,9 = 74,25 → 75
-    expect(weightOf('back-squat')).toBe(75)
-    for (const exercise of deload.exercises) {
+    const session = workoutSession({
+      workout: WORKOUT_A,
+      load: weekLoad(3, 12, 'maintain'),
+      knownLoads: new Map([[first.id, 100]]),
+    })
+    expect(session.exercises[0]?.sets[0]?.weightKg).toBe(90)
+    for (const exercise of session.exercises) {
       for (const s of exercise.sets) {
         if (s.weightKg !== null) expect(s.weightKg % WEIGHT_STEP_KG).toBe(0)
       }
@@ -457,48 +426,14 @@ describe('strengthSession z ciężarami z historii', () => {
   })
 
   it('tapering utrzymuje obciążenie — obniża się objętość, nie ciężar', () => {
-    const known = new Map([['bench-press', 100]])
-    const taper = strengthSession(
-      'full',
-      picked,
-      weekLoad(11, 12, 'event'),
-      'intermediate',
-      120,
-      known,
-    )
-    expect(taper.exercises.find((e) => e.exerciseId === 'bench-press')?.sets[0]?.weightKg).toBe(100)
-  })
-
-  it('ignoruje ciężary niedodatnie', () => {
-    const session = strengthSession(
-      'full',
-      picked,
-      weekLoad(0, 12, 'maintain'),
-      'intermediate',
-      120,
-      new Map([['bench-press', 0]]),
-    )
-    expect(session.exercises.find((e) => e.exerciseId === 'bench-press')?.sets[0]?.weightKg).toBeNull()
-  })
-
-  it('ciężar trafia do każdej serii, nie tylko pierwszej', () => {
-    const session = strengthSession(
-      'full',
-      picked,
-      weekLoad(0, 12, 'maintain'),
-      'intermediate',
-      120,
-      new Map([['bench-press', 85]]),
-    )
-    const sets = session.exercises.find((e) => e.exerciseId === 'bench-press')?.sets ?? []
-    expect(sets.length).toBeGreaterThan(1)
-    expect(sets.every((s) => s.weightKg === 85)).toBe(true)
+    const session = workoutSession({
+      workout: WORKOUT_A,
+      load: weekLoad(11, 12, 'event'),
+      knownLoads: new Map([[first.id, 100]]),
+    })
+    expect(session.exercises[0]?.sets[0]?.weightKg).toBe(100)
   })
 })
-
-// ════════════════════════════════════════════════════════════════════
-//  Kalendarz planu
-// ════════════════════════════════════════════════════════════════════
 
 describe('planTimeline', () => {
   // Start w środę — plan jest wyrównany do tygodnia aplikacji, a ten zaczyna

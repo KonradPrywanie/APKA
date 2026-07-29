@@ -1,20 +1,17 @@
 import type {
-  Exercise,
   IsoDate,
   MesocyclePhase,
   Profile,
-  SessionFocus,
   SessionPayload,
   SessionType,
   Weekday,
+  Workout,
 } from '../types'
 import { addDays, diffDays, isoWeekday, startOfWeek, weekOrderIndex } from '../dates'
-import { rngFromSeed } from '../rng'
-import { availableExercises, selectForPatterns } from './exercises'
 import { weekLoad } from './mesocycle'
 import { runSession, swimSession } from './cardio'
-import { FOCUS_PATTERNS, strengthSession } from './strength'
-import { MAX_TRAINING_DAYS, weeklySchedule } from './schedule'
+import { workoutSession } from './workout'
+import { fixedLayoutApplies, MAX_TRAINING_DAYS, weeklySchedule } from './schedule'
 import { derivedWeeklySessions } from './sessionTarget'
 
 /**
@@ -34,7 +31,6 @@ export const DEFAULT_PLAN_WEEKS = 2
 const MIN_PLAN_WEEKS = 2
 const MAX_PLAN_WEEKS = 24
 /** Poniżej tej liczby ćwiczeń sesja przestaje pokrywać wzorce ruchowe. */
-const MIN_EXERCISES_PER_FOCUS = 3
 
 export interface SessionDraft {
   weekIndex: number
@@ -57,7 +53,8 @@ export interface PlanDraft {
 export interface GeneratePlanInput {
   profile: Profile
   startDate: IsoDate
-  exercises: readonly Exercise[]
+  /** Treningi z arkusza — plan nie komponuje sesji, tylko wstawia gotowe. */
+  workouts: readonly Workout[]
   weeks?: number
   seed?: string
   /**
@@ -80,8 +77,10 @@ export interface GeneratePlanInput {
  *  1. **Rozkład tygodnia jest stały przez cały plan.** Progresję da się
  *     śledzić tylko wtedy, gdy te same ćwiczenia wracają w tym samym dniu.
  *     Zmienia się obciążenie, nie struktura.
- *  2. **Ćwiczenia dobieramy raz na ukierunkowanie, nie co tydzień.** Rotacja
- *     ćwiczeń co tydzień uniemożliwia porównanie „czy jestem silniejszy".
+ *  2. **Ćwiczeń nie dobieramy wcale.** Dni siłowe dostają gotowy Trening A albo
+ *     B z arkusza trenera — z jego doborem, kolejnością, tempem i przerwami.
+ *     Aplikacja odpowiada za kalendarz i za ciężary z logu, nie za komponowanie
+ *     sesji; dwa źródła prawdy o „dzisiejszym treningu" to jedno za dużo.
  *
  * Tygodnie są wyrównane do tygodnia aplikacji, który zaczyna się w SOBOTĘ
  * (patrz `WEEK_START_DAY`) — ten sam podział mają jadłospis i lista zakupów,
@@ -97,24 +96,9 @@ export function generatePlan(input: GeneratePlanInput): PlanDraft {
   const weekStart = startOfWeek(startDate)
   const weeks = resolveWeeks(input, weekStart, warnings)
 
-  /**
-   * Ziarno zależy od PROFILU, nie od daty startu planu.
-   *
-   * Dni tygodnia i tak wynikają z profilu, więc siłownia, basen i bieganie
-   * wypadają zawsze w tych samych dniach. Ćwiczenia były jednak losowane
-   * z ziarna zawierającego datę, więc każdy nowy dwutygodniowy plan tasował
-   * cały zestaw — a wtedy nie ma jak porównać, czy przysiad idzie w górę.
-   * Rotację ćwiczeń robi się świadomie, przez zmianę profilu, nie przy okazji
-   * odnowienia planu.
-   */
-  const rng = rngFromSeed(input.seed ?? profile.id)
-  const pool = availableExercises(input.exercises, profile)
-
-  if (pool.length === 0) {
-    warnings.push(
-      'Żadne ćwiczenie nie przechodzi filtra sprzętu, kontuzji i poziomu — ' +
-        'plan nie będzie zawierał treningów siłowych.',
-    )
+  const workoutsById = new Map(input.workouts.map((workout) => [workout.id, workout]))
+  if (workoutsById.size === 0) {
+    warnings.push('Brak treningów w katalogu — plan nie będzie zawierał sesji siłowych.')
   }
 
   /**
@@ -136,6 +120,7 @@ export function generatePlan(input: GeneratePlanInput): PlanDraft {
    * Ograniczenie jest słuszne, ale przemilczenie go nie: użytkowniczka prosi
    * o pięć sesji i musi wiedzieć, że dostała mniej — i dlaczego.
    */
+  const usesFixedLayout = fixedLayoutApplies(profile)
   const plannedSessions = schedule.filter((day) => day.type !== 'rest').length
   const availableCount = new Set(profile.availableDays).size
   const derived = derivedWeeklySessions(profile.activityLevel, profile.experience)
@@ -151,36 +136,51 @@ export function generatePlan(input: GeneratePlanInput): PlanDraft {
   if (wantsBoth && hasRun !== hasSwim) {
     const missing = hasSwim ? 'bieganie' : 'pływanie'
     warnings.push(
-      `W tygodniu zmieścił się jeden dzień cardio, więc ${missing} nie weszło do planu. ` +
-        'Zaznacz więcej dni, w które możesz trenować.',
+      usesFixedLayout
+        ? `Stały rozkład tygodnia nie ma dnia na ${missing} — dyscyplina jest w sprzęcie, ` +
+            'ale nie w planie.'
+        : `W tygodniu zmieścił się jeden dzień cardio, więc ${missing} nie weszło do planu. ` +
+            'Zaznacz więcej dni, w które możesz trenować.',
     )
   }
 
-  if (plannedSessions < requested) {
-    warnings.push(
-      `Zaplanowano ${plannedSessions} z ${requested} sesji w tygodniu. Wybrane dni ` +
-        'następują po sobie, a plan nie stawia trzech wymagających treningów z rzędu — ' +
-        'zaznacz dni rozłożone bardziej równomiernie.',
-    )
-  }
-
-  if (availableCount < derived) {
-    warnings.push(
-      `Twój poziom aktywności i doświadczenia daje ${derived} sesji w tygodniu, ale ` +
-        `zaznaczyłaś ${availableCount} dni. Plan wykorzysta tyle, ile jest.`,
-    )
-  }
-
-  // Dobór ćwiczeń raz na ukierunkowanie — patrz uwaga w opisie funkcji.
-  const focusExercises = new Map<SessionFocus, Exercise[]>()
-  for (const day of schedule) {
-    if (day.type !== 'strength' || !day.focus || focusExercises.has(day.focus)) continue
-    const selected = selectForPatterns(pool, FOCUS_PATTERNS[day.focus], rng)
-    focusExercises.set(day.focus, selected)
-    if (selected.length < MIN_EXERCISES_PER_FOCUS) {
+  /**
+   * Ostrzeżenia o LICZBIE sesji dotyczą tylko rozkładu wyliczanego z profilu.
+   * Przy stałym układzie dni są podane wprost i to one wygrywają — „zaplanowano
+   * 4 z 5" brzmiałoby jak awaria, a jest realizacją wskazanych dni.
+   */
+  if (!usesFixedLayout) {
+    if (plannedSessions < requested) {
       warnings.push(
-        `Sesja „${day.focus}" ma tylko ${selected.length} ćwiczeń — ` +
-          'dostępny sprzęt lub kontuzje nie pokrywają wszystkich wzorców ruchowych.',
+        `Zaplanowano ${plannedSessions} z ${requested} sesji w tygodniu. Wybrane dni ` +
+          'następują po sobie, a plan nie stawia trzech wymagających treningów z rzędu — ' +
+          'zaznacz dni rozłożone bardziej równomiernie.',
+      )
+    }
+
+    if (availableCount < derived) {
+      warnings.push(
+        `Twój poziom aktywności i doświadczenia daje ${derived} sesji w tygodniu, ale ` +
+          `zaznaczyłaś ${availableCount} dni. Plan wykorzysta tyle, ile jest.`,
+      )
+    }
+  }
+
+  /**
+   * Sesja dłuższa niż budżet czasowy z profilu to informacja, nie błąd.
+   *
+   * Poprzednia wersja docinała sesję do budżetu (najpierw ćwiczenia, potem
+   * serie). Przy planie z arkusza to byłoby wycinanie ćwiczeń, które trener
+   * wpisał świadomie — więc mówimy o rozbieżności i zostawiamy decyzję
+   * użytkowniczce.
+   */
+  for (const workout of input.workouts) {
+    const minutes = workoutSession({ workout, load: weekLoad(0, 1, profile.goal) }).estimatedMinutes
+    if (minutes > profile.sessionMinutes) {
+      warnings.push(
+        `${workout.name} to około ${minutes} minut, a w profilu masz ` +
+          `${profile.sessionMinutes} min na sesję. Nic nie skracamy — plan jest z arkusza — ` +
+          'ale warto o tym wiedzieć przy planowaniu dnia.',
       )
     }
   }
@@ -201,20 +201,17 @@ export function generatePlan(input: GeneratePlanInput): PlanDraft {
       let payload: SessionPayload
       let type: SessionType = day.type
 
-      if (day.type === 'strength' && day.focus) {
-        const exercises = focusExercises.get(day.focus) ?? []
-        if (exercises.length === 0) {
+      if (day.type === 'strength') {
+        const workout = workoutsById.get(day.workoutId ?? 'A') ?? input.workouts[0]
+        if (!workout) {
           type = 'rest'
-          payload = { kind: 'rest', note: 'Brak dostępnych ćwiczeń dla tej sesji' }
+          payload = { kind: 'rest', note: 'Brak treningu w katalogu' }
         } else {
-          payload = strengthSession(
-            day.focus,
-            exercises,
+          payload = workoutSession({
+            workout,
             load,
-            profile.experience,
-            profile.sessionMinutes,
-            input.knownLoads,
-          )
+            ...(input.knownLoads === undefined ? {} : { knownLoads: input.knownLoads }),
+          })
         }
       } else if (day.type === 'run') {
         payload = runSession(

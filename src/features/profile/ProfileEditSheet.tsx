@@ -15,7 +15,8 @@ import type {
 } from '@/domain/types'
 import { todayIso } from '@/domain/dates'
 import { nutritionTargets } from '@/domain/calc'
-import { derivedWeeklySessions } from '@/domain/training/sessionTarget'
+import { fixedLayoutApplies, plannedWeeklySessions } from '@/domain/training/schedule'
+import { sessionsLabel } from '@/lib/format'
 import { profileRepo } from '@/db/repositories'
 import { resyncPlan, type ResyncSummary } from '@/db/planRepo'
 import { dietRepo } from '@/db/dietRepo'
@@ -242,11 +243,13 @@ export function ProfileEditSheet({
           />
         </FieldGroup>
 
-        <Callout
-          title={`Plan ułoży ${derivedWeeklySessions(draft.activityLevel, draft.experience)} sesje w tygodniu`}
-        >
-          Liczba wynika z poziomu aktywności i doświadczenia. Siłownia dostaje
-          najwyżej dwie sesje, żeby bieganie i basen weszły w każdym tygodniu.
+        <Callout title={`Plan ułoży ${sessionsLabel(plannedWeeklySessions(draft))} w tygodniu`}>
+          {fixedLayoutApplies(draft)
+            ? 'Dni są ustalone: poniedziałek bieganie, wtorek i czwartek siłownia, ' +
+              'sobota basen. Odznaczenie któregoś z nich przełącza plan na rozstawianie ' +
+              'sesji z poziomu aktywności i doświadczenia.'
+            : 'Liczba wynika z poziomu aktywności i doświadczenia. Siłownia dostaje ' +
+              'najwyżej dwie sesje, żeby bieganie i basen weszły w każdym tygodniu.'}
         </Callout>
 
         <FieldGroup label="Na co nacisk" hint="Rozkład objętości między górą i dołem ciała.">
@@ -406,7 +409,10 @@ export function ProfileEditSheet({
           />
         </FieldGroup>
 
-        <FieldGroup label="Alergie i nietolerancje">
+        <FieldGroup
+          label="Alergie i nietolerancje"
+          hint="Alergeny wyliczamy z NAZW SKŁADNIKÓW przepisów — arkusz ich nie deklaruje. Traktuj to jako filtr wygody, nie gwarancję medyczną: przy poważnej alergii sprawdź skład przepisu."
+        >
           <ChipMulti<Allergen>
             values={draft.allergens}
             onChange={(allergens) => patch({ allergens })}

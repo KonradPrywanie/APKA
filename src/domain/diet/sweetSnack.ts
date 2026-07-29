@@ -14,16 +14,22 @@ import type { Macros } from '../types'
  * z góry powiedzieć, co to będzie — treść wpisuje użytkowniczka ręcznie.
  *
  * Rozkład makro rezerwy odpowiada typowej słodkiej przekąsce (czekolada,
- * ciastko): trochę tłuszczu, przewaga węglowodanów, białko pomijalne.
- * Białko zostawiamy nietknięte świadomie — to najtrudniejszy do trafienia
- * i najważniejszy dla kompozycji ciała składnik, więc rezerwa nie może
- * odbierać go zaplanowanym posiłkom.
+ * ciastko): dużo tłuszczu, przewaga węglowodanów, białko śladowe.
+ * Wartości podane przez użytkowniczkę — 150 kcal, 2 g białka, 15 g węglowodanów
+ * i 9 g tłuszczu — czyli realna kostka czekolady, nie symboliczne 100 kcal.
+ * Suma z makroskładników (2 × 4 + 9 × 9 + 15 × 4 = 149 kcal) zgadza się
+ * z podaną kalorycznością, więc rezerwa nie kłamie w żadną stronę.
+ *
+ * Te 2 g białka są jedynym miejscem, w którym rezerwa dotyka białka. Wcześniej
+ * było tam zero, bo białko jest najtrudniejsze do trafienia — przy 2 g różnica
+ * jest w granicach zaokrąglenia porcji, więc zasada („nie odbieramy białka
+ * zaplanowanym posiłkom") w praktyce dalej obowiązuje.
  */
 export const SWEET_SNACK: Macros = {
-  kcal: 100,
-  proteinG: 0,
-  fatG: 3,
-  carbsG: 18,
+  kcal: 150,
+  proteinG: 2,
+  fatG: 9,
+  carbsG: 15,
 }
 
 export const SWEET_SNACK_LABEL = 'Słodka przekąska'

@@ -4,7 +4,13 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { PlannedSession, SessionStatus, SetLog } from '@/domain/types'
 import { applyWeekProgression, planRepo, type ProgressionSummary } from '@/db/planRepo'
 import { sessionLogRepo } from '@/db/repositories'
-import { EXERCISES_BY_ID } from '@/lib/catalog'
+import {
+  exerciseName,
+  exercisePlacement,
+  WARMUP,
+  WORKOUT_EXERCISES_BY_ID,
+  workoutById,
+} from '@/lib/catalog'
 import {
   formatDateLong,
   formatDistance,
@@ -115,7 +121,7 @@ function LoggedView({
         <SectionTitle hint={log.notes}>{statusLabel[log.status]}</SectionTitle>
         {[...byExercise.entries()].map(([exerciseId, exerciseSets]) => (
           <div key={exerciseId} className="mb-3 last:mb-0">
-            <p className="font-medium">{EXERCISES_BY_ID.get(exerciseId)?.name ?? exerciseId}</p>
+            <p className="font-medium">{exerciseName(exerciseId)}</p>
             <p className="text-sm text-[var(--color-text-dim)]">
               {exerciseSets
                 .sort((a, b) => a.setIndex - b.setIndex)
@@ -140,6 +146,130 @@ function LoggedView({
 
       <ProgressionPanel planId={session.planId} targetWeekIndex={session.weekIndex + 1} />
     </>
+  )
+}
+
+// ──────────────────────────────────────────────────── Rozgrzewka
+
+/**
+ * Rozgrzewka z arkusza, zwinięta domyślnie.
+ *
+ * Jest w planie trenera i ma być pod ręką w sesji, a nie w osobnej zakładce,
+ * do której nikt nie zajrzy przed treningiem. Zwinięta, bo po trzecim razie
+ * pamięta się ją z nazw kroków — a wtedy rozłożona zajmowałaby pół ekranu
+ * nad tym, co się faktycznie wpisuje.
+ */
+function WarmupCard() {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <Card>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-11 w-full items-center justify-between gap-3 text-left"
+      >
+        <span>
+          <span className="block font-medium">Rozgrzewka — 5–7 minut</span>
+          <span className="block text-sm text-[var(--color-text-dim)]">
+            {WARMUP.map((step) => step.element).join(' · ')}
+          </span>
+        </span>
+        <span className="shrink-0 text-[var(--color-accent)]">{open ? 'Ukryj' : 'Pokaż'}</span>
+      </button>
+
+      {open && (
+        <ol className="mt-3 grid gap-3 border-t border-[var(--color-border)] pt-3">
+          {WARMUP.map((step) => (
+            <li key={step.step}>
+              <p className="font-medium">
+                {step.step}. {step.name}
+              </p>
+              <p className="text-sm text-[var(--color-text-dim)]">{step.description}</p>
+              <p className="mt-0.5 text-sm">
+                {step.duration}
+                <span className="text-[var(--color-text-dim)]"> · {step.purpose}</span>
+              </p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Card>
+  )
+}
+
+// ────────────────────────────────────────── Alternatywy ćwiczenia
+
+/**
+ * Podmiana ćwiczenia na wariant z arkusza.
+ *
+ * Arkusz podaje dwie alternatywy przy każdym ćwiczeniu i mówi wprost, po co:
+ * „gdy ławka i sztanga są zajęte". Podmiana idzie do PLANU, nie tylko do
+ * ekranu — inaczej trening zrobiony na wariancie zapisałby się jako ćwiczenie,
+ * którego nie było, a progresja policzyłaby ciężar dla niewłaściwego ruchu.
+ */
+function AlternativesPanel({
+  sessionId,
+  exerciseId,
+}: {
+  sessionId: string
+  exerciseId: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const placement = exercisePlacement(exerciseId)
+  if (!placement) return null
+
+  const variants = [placement.slot.main, ...placement.slot.alternatives]
+  const others = variants.filter((v) => v.id !== exerciseId)
+  if (others.length === 0) return null
+
+  async function swap(nextId: string) {
+    setBusy(true)
+    try {
+      await planRepo.swapExercise(sessionId, nextId)
+      setOpen(false)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mb-3">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="min-h-11 text-sm text-[var(--color-accent)]"
+      >
+        {open ? 'Ukryj warianty' : `Inne warianty (${others.length})`}
+      </button>
+
+      {open && (
+        <ul className="mt-1 grid gap-2">
+          {others.map((variant) => (
+            <li key={variant.id}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => swap(variant.id)}
+                className="w-full rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] p-3 text-left text-sm disabled:opacity-50"
+              >
+                <span className="block font-medium">
+                  {variant.name}
+                  {variant.variant === 'main' && ' (główne)'}
+                </span>
+                <span className="block text-[var(--color-text-dim)]">
+                  {variant.sets}×{variant.reps}
+                  {variant.perSide ? ' na stronę' : ''} · {variant.startWeightLabel} · przerwa{' '}
+                  {variant.restLabel}
+                </span>
+                <span className="mt-0.5 block text-[var(--color-text-dim)]">{variant.muscles}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 
@@ -217,23 +347,44 @@ function StrengthForm({ session }: { session: PlannedSession }) {
     }
   }
 
+  const workout = workoutById(payload.workoutId)
+
   return (
     <>
-      <Callout>
-        Wpisz, co faktycznie zrobiłeś. RPE (odczuwany wysiłek 1–10) jest opcjonalne, ale
+      <Callout title={workout ? `${workout.name} — ${payload.exercises.length} ćwiczeń` : undefined}>
+        {workout ? `${workout.focus}. ` : ''}
+        Wpisz, co faktycznie zrobiłaś. RPE (odczuwany wysiłek 1–10) jest opcjonalne, ale
         właśnie z niego wynika, czy w kolejnym tygodniu dokładamy obciążenie.
       </Callout>
 
+      <WarmupCard />
+
       {payload.exercises.map((exercise) => {
-        const meta = EXERCISES_BY_ID.get(exercise.exerciseId)
+        const meta = WORKOUT_EXERCISES_BY_ID.get(exercise.exerciseId)
         const sets = draft[exercise.exerciseId] ?? []
         return (
           <Card key={exercise.exerciseId}>
             <SectionTitle
-              hint={`Plan: ${exercise.sets.length}×${exercise.sets[0]?.reps} @ RPE ${exercise.sets[0]?.targetRpe} · przerwa ${exercise.restSec} s`}
+              hint={
+                `Plan: ${exercise.sets.length}×${exercise.sets[0]?.reps}` +
+                `${meta?.perSide ? ' na stronę' : ''} @ RPE ${exercise.sets[0]?.targetRpe}` +
+                `${meta ? ` · tempo ${meta.tempo}` : ''} · przerwa ${meta?.restLabel ?? `${exercise.restSec} s`}` +
+                `${meta ? ` · ciężar z arkusza: ${meta.startWeightLabel}` : ''}`
+              }
             >
               {meta?.name ?? exercise.exerciseId}
             </SectionTitle>
+
+            {meta && (
+              <>
+                <p className="mb-2 text-sm text-[var(--color-text-dim)]">{meta.description}</p>
+                {meta.tempoNote && (
+                  <p className="mb-2 text-xs text-[var(--color-text-dim)]">
+                    Tempo {meta.tempo}: {meta.tempoNote}.
+                  </p>
+                )}
+              </>
+            )}
 
             {meta && meta.cues.length > 0 && (
               <ul className="mb-3 grid gap-0.5 text-xs text-[var(--color-text-dim)]">
@@ -242,6 +393,8 @@ function StrengthForm({ session }: { session: PlannedSession }) {
                 ))}
               </ul>
             )}
+
+            <AlternativesPanel sessionId={session.id} exerciseId={exercise.exerciseId} />
 
             <div className="grid gap-2">
               <div className="grid grid-cols-[2rem_1fr_1fr_1fr] items-center gap-2 text-xs text-[var(--color-text-dim)]">

@@ -3,23 +3,231 @@
 > Plan źródłowy: [PLAN.md](PLAN.md)
 > Aktualizuj ten plik po każdej sesji pracy. Sekcja „Następny krok" to punkt wejścia.
 
-**Ostatnia aktualizacja:** 2026-07-29
+**Ostatnia aktualizacja:** 2026-07-30
 **Ukończone:** WSZYSTKIE zaplanowane fazy (0, 1, 1.5, 2, 4, 5, 6, 7). Faza 3 — silnik gotowy, baza danych mała.
 **Aplikacja jest używalna od początku do końca:** profil → plan → jadłospis → logowanie → progresja → zakupy → postępy → kopia zapasowa → odnowienie planu.
 
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **499/499 testów** w 12 plikach |
+| `npm test` | ✅ **530/530 testów** w 13 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
-| `npm run build` | ✅ 505 kB JS (158 kB gzip) + osobny fragment 374 kB na wykresy |
+| `npm run build` | ✅ 631 kB JS (188 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
 | Podgląd planu (`scripts/planReport.ts`) | ✅ periodyzacja, cardio i izolacja poprawne |
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
 | **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 280 · `db/` 132 · `lib/` 14 · renderowanie UI 73.
+Rozkład testów: `domain/` 254 · `db/` 145 · `lib/` 45 · renderowanie UI 56.
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Zmiany 2026-07-30 (sesja dziewiąta) — DANE Z ARKUSZY TRENERA
+
+Baza przepisów i plan treningowy pochodzą teraz z dwóch arkuszy Excela
+użytkowniczki. Katalogi pisane wcześniej „na potrzeby aplikacji" zostały
+USUNIĘTE — nie uzupełnione, nie zmigrowane, usunięte.
+
+**Źródło prawdy:** `data-source/*.xlsx` w repozytorium.
+**Import:** `python scripts/import/import_workbooks.py` → generuje
+`src/data/recipes.ts` i `src/data/workouts.ts`. Oba pliki mają nagłówek
+„PLIK GENEROWANY". Poprawka w arkuszu plus ponowny import to jedyna
+przewidziana droga zmiany tych danych.
+
+Importer jest ostentacyjnie surowy: nieznany zapis ilości („2 duże szt 150g"),
+brak wzorca ruchowego dla ćwiczenia albo inna liczba przepisów niż 150 przerywa
+import wyjątkiem. Cicha interpretacja dałaby jadłospis policzony z wartości,
+których nikt nie zatwierdził.
+
+### Dieta: 150 przepisów zamiast 15
+
+- [x] **Makro pochodzi Z ARKUSZA** i jest wartością autorytatywną. Baza produktów
+      (31 pozycji z wartościami na 100 g) została usunięta razem z liczeniem makra
+      ze składników. Powód jest w danych: arkusz ma 267 różnych składników i podaje
+      gotowe makro posiłku, ale nie wartości na 100 g. Zbudowanie z tego katalogu
+      produktów wymagałoby wpisania 267 zestawów wartości z zewnętrznego źródła
+      i przyjęcia, że zgadzają się z arkuszem. Nie zgadzałyby się — i jadłospis
+      miałby dwie różne prawdy o tym samym obiedzie.
+- [x] **Składnik to nazwa + ilość + jednostka** (`RecipeIngredient`), bez
+      `productId`. Ilości bez podanej wartości („Czosnek", „Sok z cytryny")
+      zostają bez ilości — potrojenie „czosnku" przy skalowaniu porcji byłoby
+      wymyślaniem danych. Jednostki: g, ml, sztuki (także połówki jajka).
+- [x] **Skalowanie ±20%** (`minScale` 0,8 / `maxScale` 1,2) — decyzja
+      użytkowniczki. Makro mnoży się tym samym współczynnikiem co gramatury.
+- [x] **Przyprawy jako osobna kolumna arkusza** — widoczne w karcie posiłku
+      i w sekcji „zapas i przyprawy" listy zakupów, zawsze bez gramatur.
+- [x] **Alergeny i styl diety WYLICZANE z nazw składników** (`domain/diet/derive.ts`),
+      bo arkusz ich nie deklaruje. Dwie rzeczy trzeba o tym wiedzieć: to filtr
+      wygody, nie gwarancja medyczna (interfejs mówi to wprost przy alergenach),
+      a kierunek błędu jest wybrany — przepis jest wegański tylko wtedy, gdy ŻADEN
+      składnik nie wygląda na zwierzęcy. Wątpliwy zostaje wszystkożerny.
+- [x] **Lista zakupów sumuje po NAZWIE, nie po produkcie** (`domain/shopping/aisles.ts`
+      + przepisana agregacja). Dział sklepu wyliczamy ze słów kluczowych,
+      wybierając NAJDŁUŻSZE trafienie — inaczej „ser" łapałby „seler",
+      a „mus" „musztardę". Nieznana nazwa idzie do „Inne" i nic nie znika po cichu.
+
+### Trening: dwa gotowe treningi FBW zamiast generatora
+
+- [x] **Trening A (wtorek) i Trening B (czwartek)** wstawiane wprost z arkusza:
+      5 ćwiczeń, każde z **dwiema alternatywami**, serie, powtórzenia, tempo
+      (np. 3011), przerwy, ciężary startowe, opis ruchu i uwagi fizjoterapeutyczne.
+- [x] **Katalog 34 ćwiczeń i cały generator sesji USUNIĘTE**
+      (`data/exercises.ts`, `domain/training/exercises.ts`, `domain/training/strength.ts`).
+      Plan pisany przez trenera pod konkretną osobę zawiera dobór, kolejność, tempo
+      i przerwy, których żaden generator nie odgadnie — a dwa źródła prawdy
+      o „dzisiejszym treningu" to jedno źródło za dużo.
+- [x] **Aplikacja zmienia w zapisie trenera DOKŁADNIE DWIE rzeczy**, obie tylko
+      w tygodniu deloadu: zdejmuje jedną serię (nie mniej niż dwie) i obniża
+      przeniesiony z logu ciężar o 10%. Powtórzeń, tempa ani przerw nie rusza.
+- [x] **Rozgrzewka z arkusza w ekranie sesji** (zwinięta), plus legenda tempa ruchu.
+- [x] **Podmiana na alternatywę idzie do PLANU** (`planRepo.swapExercise`), nie tylko
+      do ekranu: log wskazuje na `exerciseId`, więc bez podmiany trening zrobiony
+      na wariancie zapisałby się jako ćwiczenie, którego nie było. Wariant wchodzi
+      z WŁASNYMI parametrami — Glute Bridge nie robi się na 30 kg, bo tyle
+      wychodziło na Hip Thruście.
+- [x] **Ciężar startowy `null` tam, gdzie liczba nie jest obciążeniem**: masa
+      własnego ciała, „Gryf + …" (masa gryfu zależy od suwnicy) i asysta maszyny,
+      gdzie WIĘKSZA liczba znaczy łatwiej. Etykieta ze źródła jest pokazywana zawsze.
+- [x] **Migracja bazy do wersji 3** — plany, sesje, jadłospisy i listy zakupów są
+      usuwane miękko, bo wskazują na identyfikatory, których już nie ma. Aplikacja
+      pokazuje wtedy zwykłe „brak planu" / „brak jadłospisu". **Log treningowy
+      i dziennik posiłków zostają nietknięte** — historia jest append-only.
+
+### Świadome utraty zdolności
+
+Dwie rzeczy aplikacja UMIAŁA, a teraz nie umie. Oba przypadki mają testy, żeby
+nikt nie założył działania, którego nie ma:
+
+- **Filtrowanie ćwiczeń po kontuzjach.** Trening jest z arkusza — aplikacja nie
+  ma czego z niego wycinać. Kontuzje wpływają nadal na CARDIO (przy `pelvicFloor`
+  nie ma interwałów biegowych).
+- **Nacisk (`emphasis`) nie zmienia planu.** FBW obejmuje całe ciało; nacisk na
+  taśmę tylną jest w treningach wpisany przez trenera (Hip Thrust, RDL, zakroki),
+  tylko nie przez pole w profilu.
+- **Docinanie sesji do budżetu czasowego** — zamiast ciąć ćwiczenia, plan
+  ostrzega, że sesja jest dłuższa niż `sessionMinutes`.
+
+### Sufit bazy przepisów — zmierzony i pokazany w aplikacji
+
+Trzy posiłki z arkusza sumują się do **1080–1225 kcal**, a skalowanie do +20%
+daje sufit **~1470 kcal na posiłki** (~1620 kcal dziennie z przekąską). Arkusz
+jest planem na 1600 kcal — i dokładnie tyle daje.
+
+Powyżej tego dzień wychodzi pod celem. Aplikacja mówi to wprost w dwóch
+miejscach: po wygenerowaniu tygodnia (`belowTargetDays`) i przy jadłospisie dnia
+(„Jadłospis daje 1584 z 1754 kcal. Brakuje 170 kcal…"). Zmierzone przy budżecie
+45 min na gotowanie:
+
+| Cel na posiłki | Tolerancja | Różnych przepisów w tygodniu |
+|---|---|---|
+| 1150–1400 kcal | ✅ | 12–13 na 21 posiłków |
+| 1450 kcal | ✅ | 11 |
+| 1500 kcal | ✅ | 8 |
+| 1530 kcal | 4 z 7 dni | 5 |
+| 1604 kcal (65 kg) | ❌ −10% kcal | 3 — ten sam dzień w kółko |
+
+Im ciaśniej, tym mniej różnorodności: solver wraca do najcięższych pozycji, bo
+tylko one zbliżają się do celu. To ograniczenie CELU, nie katalogu.
+Wyjście dla użytkowniczki: ręczny cel kaloryczny 1600 w profilu.
+
+**Ścieżka roślinna jest w tym arkuszu cienka:** 8 przepisów wegańskich (4 obiady,
+3 posiłki po pracy, 1 kolacja) → białko ~40% pod celem; 81 wegetariańskich, ale
+obiadów wśród nich 6 → ~17% pod celem. Arkusz był pisany pod dietę mięsno-rybną.
+
+### Co wyszło z PODGLĄDU, nie z testów
+
+`scripts/dietReport.ts` pokazał „24 ml mleka" i „7 g makaronu" tam, gdzie miało
+być 240 ml i 70 g. `formatIngredientAmount` liczyło ilość przez `pl(value, 0)`,
+a ta funkcja po `toFixed(0)` obcina końcowe zera. Testy tego nie widziały, bo
+sprawdzały liczby w bazie, nie napis na ekranie. Jest test regresyjny.
+
+---
+
+## Zmiany 2026-07-29 (sesja ósma)
+
+Sześć zmian zgłoszonych przez użytkowniczkę. Wszystkie przeklikane
+w przeglądarce: ekran startowy → plan → dopisanie tygodni → tydzień deloadu →
+jadłospis → lista zamienników.
+
+- [x] **STAŁE DNI TRENINGOWE: pon bieg, wt siłownia, czw siłownia, sob basen**
+      (`FIXED_WEEK_LAYOUT` w `domain/training/schedule.ts`). Dni są teraz PODANE,
+      a nie wyliczane z aktywności i doświadczenia — bo o tym, kiedy da się
+      trenować, decyduje grafik i godziny basenu, czego generator nie odgadnie.
+      Układ jest **domyślnym argumentem** `weeklySchedule`, nie polem profilu:
+      to samo rozróżnienie, co przy `BANNED_INGREDIENT_TERMS` — pole profilu
+      dotyczyłoby tylko nowych profili i wymagało migracji, a reguła ma działać
+      od zaraz dla profilu już zapisanego w przeglądarce. Domena zostaje
+      generyczna: `weeklySchedule(profile, null)` wymusza dawny algorytm,
+      który dalej żyje i jest testowany.
+      Układ obowiązuje **tylko gdy profil go uniesie** (dni wśród dostępnych,
+      sprzęt na każdą dyscyplinę) — inaczej rozkład wraca do wyliczania.
+      Ostrzeżenia „zaplanowano 4 z 6 sesji" są przy stałym układzie wyciszone:
+      to nie awaria, to realizacja wskazanych dni.
+      `PRESET_PROFILE.availableDays` = `[1, 2, 4, 6]`.
+- [x] **„Dopisz kolejne 2 tygodnie" DOPISUJE, nie generuje od nowa**
+      (`planRepo.extendOrGenerate`). Każde kliknięcie dokłada dwa tygodnie,
+      których jeszcze nie ma: 3–4, potem 5–6, i tak dalej. Ten sam `planId`,
+      ta sama wersja, dotychczasowe tygodnie i logi nietknięte — bez archiwizacji.
+      Dawne zachowanie (`generateAndSave`) zaczynało plan od dziś i archiwizowało
+      poprzedni, więc drugie kliknięcie podmieniało te same dwa tygodnie zamiast
+      dodać następne. Numeracja tygodni jest ciągła, dzięki czemu przełącznik
+      tygodni i `applyWeekProgression` widzą CAŁY ciąg, a nie dwa osobne plany.
+      Nowy plan powstaje tylko wtedy, gdy nie ma do czego dopisać: brak planu
+      albo plan zakończony przed bieżącym tygodniem (dopisywanie w przeszłość
+      dałoby sesje, których nikt nie zrobi, i dziurę w numeracji).
+      Rytm bloków biegnie dalej — potwierdzone na żywo: deload w tygodniu 4.
+- [x] **Słodka przekąska: 150 kcal, 2 g B, 15 g W, 9 g T** (było 100 / 0 / 18 / 3).
+      Wartości podane przez użytkowniczkę i spójne wewnętrznie (z makro wychodzi
+      149 kcal). Zasada „rezerwa nie zabiera białka" obowiązuje dalej w praktyce:
+      2 g to mniej niż jeden krok zaokrąglenia porcji.
+- [x] **Przycisk „usuń plan na tydzień" ZASTĄPIONY aktualizacją tygodnia
+      z historii** (`refreshWeekFromHistory`). Powód zamiany jest w tym, jak się
+      z aplikacji korzysta: usuwanie dotyczyło tygodnia, którego nie będzie —
+      sytuacji rzadkiej. Codzienna jest odwrotna: tydzień JEST, ale jego liczby
+      pochodzą z momentu generowania planu i nie wiedzą o treningach zapisanych
+      od tamtej pory. Trzy źródła, od najbardziej konkretnego: progresja z logu
+      tygodnia poprzedniego → ciężar roboczy z całej historii dla ćwiczeń, których
+      tam nie było → dystans i tempo z odbytego cardio. Sesje z zapisanym
+      treningiem są POMIJANE (`skipLoggedTargets`) — trening, który się odbył,
+      jest faktem, a przepisanie planu pod nim zmieniłoby to, względem czego
+      został oceniony. `planRepo.deleteWeek` zostaje w kodzie z testami, bez UI.
+- [x] **Z kasz tylko PĘCZAK** (było: tylko gryczana). Trzy przepisy z kaszą
+      gryczaną usunięte — baza schudła z 18 do 15 pozycji (decyzja świadoma,
+      pęczaka nie dopisujemy). Zakaz jest teraz **odwrócony i domyślny**: produkt
+      z tagiem `kasze` przechodzi tylko wtedy, gdy ma pęczak w nazwie. Lista nazw
+      zawsze będzie niepełna (kasza owsiana, kukurydziana…), a tak nowa kasza jest
+      zabroniona z automatu. Kalafior bez zmian — nadal wykluczony.
+- [x] **Zamiana posiłku to PEŁNA lista, pogrupowana po kategorii dania**
+      (`domain/diet/category.ts`). Było pięć pierwszych pozycji rankingu, a ranking
+      odpowiada tylko na pytanie „co najlepiej trafia w makra" — o wyborze decyduje
+      często coś innego: co jest w domu, na co jest ochota, czy dziś ma być mięso.
+      Każda pozycja ma kalorie, makra i mnożnik porcji; najlepszy zamiennik jest
+      podpisany. Kategoria (ryby / mięso i drób / jaja / roślinne / nabiał /
+      zbożowe) wynika z TAGÓW PRODUKTÓW, nie z tagów przepisu — tagi przepisu
+      mówią o porze dnia i właściwościach, więc nowy przepis dostaje kategorię
+      bez dopisywania czegokolwiek.
+- [x] **Odmiana po liczebniku w jednym miejscu** (`countLabel`) — „1 trening",
+      „4 treningi", „12 sesji". Wyszło z podglądu w przeglądarce: karta pisała
+      „Przeliczy 1 treningów".
+
+### Koszt usunięcia przepisów z kaszą — zapisany, nie zamieciony
+
+Trzy usunięte dania były jedynymi, które łączyły dużo węglowodanów z niskim
+tłuszczem. Bramka diety (Faza 1.5) przestała przez to przechodzić dla **2600 kcal
+(kondycja)** i **3000 kcal (masa)**: odchylenia makro wychodzą 10–12% wobec
+limitu 10%. Ścieżka wegańska schodzi 5,1% pod cel kaloryczny wobec limitu 5%.
+
+Te przypadki są w `solver.test.ts` w osobnym bloku `ZNANE OGRANICZENIE`,
+z jawnym `expect(withinTolerance).toBe(false)` — gdy baza się rozrośnie, test
+padnie i wymusi przeniesienie ich z powrotem do bramki. **Realnego profilu to nie
+dotyczy** (redukcja, ~1750 kcal — sprawdzone podglądem, odchylenia < 1,5%).
+Naprawa jest w bazie przepisów, nie w silniku.
+
+**Zastane w drzewie roboczym:** `types.ts` miał niescommitowane pole
+`weeklyTemplate?: WeeklyTemplate` bez definicji typu — projekt się nie
+kompilował. Nic tego nie używało, więc hunk został wycofany; stałe dni
+zrobione inaczej (patrz wyżej).
 
 ---
 
@@ -373,7 +581,10 @@ w katalogu; biceps w sesji „push". Każdy błąd ma test regresyjny.
       funkcja kosztu z klifem na granicy tolerancji
 - [x] `solveWeek()` z miękkim unikaniem powtórzeń; determinizm przez ziarno
 - [x] Zamienniki posiłków — ranking po koszcie całego dnia
-- [ ] **Baza: 31 produktów, 18 przepisów.** Cel: 150–250 i 60–80. Praca odtwórcza.
+- [x] **Baza: 150 przepisów z arkusza trenera** (sesja dziewiąta). Baza produktów
+      usunięta — makro pochodzi z arkusza. Cel 60–80 przepisów przekroczony
+      dwukrotnie; ograniczeniem jest teraz nie liczba pozycji, a ich kaloryczność
+      (patrz „sufit bazy przepisów").
 - [ ] Konfigurowalny rozkład kalorii na posiłki (pole istnieje, brak UI)
 
 ## Faza 4 — Lista zakupów ✅
@@ -507,6 +718,25 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-29 | Ziarno losowania ćwiczeń z profilu, nie z daty startu | rotacja ćwiczeń co dwa tygodnie uniemożliwia ocenę postępu |
 | 2026-07-29 | Usuwanie tygodnia nie rusza sesji z logiem | trening, który się odbył, nie przestaje być faktem, gdy reszta tygodnia wypada |
 | 2026-07-29 | Agregacje usuniętych wykresów zostają w domenie | dane są w bazie i CSV; przywrócenie wykresu to dodanie karty, nie warstwy liczącej |
+| 2026-07-29 | Stałe dni treningowe jako domyślny argument, nie pole profilu | pole profilu dotyczyłoby tylko nowych profili i wymagało migracji; reguła ma działać od zaraz, a domena zostaje generyczna |
+| 2026-07-29 | Stały układ tygodnia obowiązuje tylko, gdy profil go uniesie | plan z basenem dla kogoś bez basenu byłby planem do wyrzucenia; algorytm z dostępnych dni zostaje dla reszty |
+| 2026-07-29 | Kolejne tygodnie DOPISYWANE do planu, nie nowy plan | ciągła numeracja tygodni to warunek działania progresji i przełącznika tygodni; archiwizacja podmieniałaby te same dwa tygodnie |
+| 2026-07-29 | Nowy plan tylko przy dziurze w kalendarzu | dopisanie tygodni w przeszłość dałoby sesje, których nikt nie zrobi, i rozjechałoby numerację z datami |
+| 2026-07-29 | Aktualizacja tygodnia zamiast usuwania tygodnia | usuwanie dotyczyło sytuacji rzadkiej; częsta jest odwrotna — tydzień jest, ale jego liczby nie znają zapisanych treningów |
+| 2026-07-29 | Aktualizacja pomija sesje z logiem | przepisanie planu pod zapisanym treningiem zmienia to, względem czego został oceniony |
+| 2026-07-29 | Zakaz kasz odwrócony: dozwolony tylko pęczak po tagu | lista nazw zawsze będzie niepełna, a nowa kasza w bazie ma być zabroniona domyślnie |
+| 2026-07-29 | Przepisy z gryczaną usunięte, bez zamienników z pęczakiem | decyzja użytkowniczki; koszt (bramka diety przy 2600–3000 kcal) zapisany w testach, nie zamieciony |
+| 2026-07-29 | Zamienniki jako pełna lista z kategorią, nie top 5 | ranking mówi „co trafia w makra", a wybór posiłku wynika często z czegoś, o czym solver nie wie |
+| 2026-07-29 | Kategoria dania z tagów PRODUKTÓW, nie przepisu | tagi przepisu opisują porę dnia i właściwości; nowy przepis ma dostać kategorię bez dopisywania danych |
+| 2026-07-30 | Arkusze trenera jako źródło prawdy, pliki TS generowane | ręczna edycja wygenerowanego katalogu rozjechałaby się z arkuszem przy pierwszej poprawce |
+| 2026-07-30 | Makro z arkusza, baza produktów usunięta | arkusz nie podaje wartości na 100 g; policzenie makra z zewnętrznych danych dałoby dwie różne prawdy o tym samym posiłku |
+| 2026-07-30 | Importer przerywa pracę na nieznanym zapisie | cicha interpretacja „jakoś to będzie" zapisałaby do bazy liczby, których nikt nie zatwierdził |
+| 2026-07-30 | Alergeny i styl diety wyliczane z nazw składników | arkusz ich nie deklaruje; kierunek błędu wybrany tak, by wątpliwy przepis został wszystkożerny |
+| 2026-07-30 | Generator sesji siłowych usunięty | plan trenera zawiera dobór, kolejność, tempo i przerwy — dwa źródła prawdy o dzisiejszym treningu to jedno za dużo |
+| 2026-07-30 | Deload zmienia tylko serie i ciężar | powtórzenia i tempo to zapis trenera, nie parametr do przeliczenia |
+| 2026-07-30 | Podmiana wariantu zapisuje się w planie | log wskazuje na `exerciseId`; bez podmiany progresja liczyłaby ciężar dla ćwiczenia, którego nie było |
+| 2026-07-30 | Dział sklepu po NAJDŁUŻSZYM trafieniu słowa | „ser" łapało „seler", a „mus" „musztardę" |
+| 2026-07-30 | Sufit bazy pokazywany w UI, nie obchodzony | poszerzenie skalowania zmieniłoby porcje trenera, a milczenie dawało „plan wykonany" przy 170 kcal deficytu |
 
 ## Znane długi techniczne
 
@@ -527,12 +757,17 @@ Wszystkie trzy dziury funkcjonalne z poprzedniej listy zostały naprawione:
 
 ### Pozostałe
 
-- **Baza produktów i przepisów jest mała** (31 / 18 wobec celu 150–250 / 60–80).
-  Solver działa, ale przy dłuższym używaniu jadłospisy będą się powtarzać —
-  odczuwalnie po ~2 tygodniach.
+- **Sufit kaloryczny bazy przepisów** — trzy posiłki z arkusza dają 1080–1225 kcal,
+  a ze skalowaniem +20% najwyżej ~1470 kcal. Przy celu wyższym niż ~1620 kcal
+  dziennie jadłospis wychodzi pod celem i traci różnorodność (patrz tabela w opisie
+  sesji dziewiątej). Rozwiązanie jest w arkuszu — cięższe pozycje — albo w ręcznym
+  celu kalorycznym.
+- **Ścieżka roślinna w arkuszu jest cienka** — 8 przepisów wegańskich, z tego jedna
+  kolacja. Dieta wegańska nie dobija do białka (~40% pod celem).
+- **Alergeny są WYLICZANE z nazw składników**, nie kuratorowane. Filtr wygody,
+  nie gwarancja medyczna — arkusz nie deklaruje alergenów.
 - **Ścieżka wegańska z wykluczeniem glutenu i soi nie ma rozwiązania** — solver
-  poprawnie zwraca `null` i UI to komunikuje, ale ta kombinacja jest praktycznie
-  nieużywalna do czasu rozbudowy bazy.
+  poprawnie zwraca `null` i UI to komunikuje.
 - **UI nie było uruchomione na TELEFONIE.** Desktopowa przeglądarka jest już
   odhaczona (sesja szósta), a 74 testy renderowania montują prawdziwy `App`
   na podstawionym IndexedDB. To razem wyłapuje błędy hooków, brakujące propsy,
@@ -550,9 +785,10 @@ Wszystkie trzy dziury funkcjonalne z poprzedniej listy zostały naprawione:
   2. Sygnał musi być **unikalny dla treści ekranu**. `findByText('Postępy')` pasował
      do etykiety w pasku nawigacji, więc przechodził, gdy ekran jeszcze się wczytywał.
      Czekaj na tytuł sekcji, nie na nazwę zakładki.
-- **Katalog ćwiczeń bez materiałów wizualnych** — `imageUrl` puste. Źródło:
-  free-exercise-db (public domain) lub wger (CC-BY-SA, do weryfikacji).
-  Nigdy nie generować obrazków AI — błędna technika to ryzyko kontuzji.
+- **Treningi bez materiałów wizualnych** — arkusz ma kolumnę „Wideo instruktażowe",
+  ale jest pusta (żadnych hiperlinków w pliku). Gdy trener je uzupełni, importer
+  może je przenieść. Nigdy nie generować obrazków AI — błędna technika to ryzyko
+  kontuzji.
 - **Brak historii wersji planu w UI** — archiwalne plany są w bazie, ale nie ma
   ekranu do ich przeglądania.
 - **npm blokuje skrypty postinstall esbuilda** — działa przez `optionalDependencies`;

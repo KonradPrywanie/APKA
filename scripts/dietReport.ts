@@ -7,13 +7,13 @@
  *   npx vite-node scripts/dietReport.ts
  *   npx vite-node scripts/dietReport.ts 1800 cut 95 180
  */
-import { PRODUCTS_BY_ID } from '@/data/products'
 import { RECIPES_BY_ID } from '@/data/recipes'
 import { macros } from '@/domain/calc/macros'
 import { solveWeek, type DietCatalog } from '@/domain/diet/solver'
 import { SWEET_SNACK, plannedMealTargets } from '@/domain/diet/sweetSnack'
 import { DIET_CATALOG } from '@/lib/catalog'
 import { MEAL_SLOT_LABELS } from '@/lib/labels'
+import { formatIngredientAmount } from '@/lib/format'
 import type { Goal } from '@/domain/types'
 
 const [kcalArg, goalArg, weightArg, heightArg] = process.argv.slice(2)
@@ -27,7 +27,7 @@ const dailyTargets = macros({ kcal, goal, weightKg, heightCm }).macros
 // jak w aplikacji (patrz `solverInput` w `dietRepo`).
 const targets = plannedMealTargets(dailyTargets)
 // Katalog przez `lib/catalog`, żeby podgląd widział te same wykluczenia,
-// co aplikacja (bez kalafiora, z kasz tylko gryczana).
+// co aplikacja (bez kalafiora, z kasz tylko pęczak).
 const catalog: DietCatalog = DIET_CATALOG
 
 console.log(
@@ -62,14 +62,10 @@ for (const { date, day } of week) {
     const recipe = RECIPES_BY_ID.get(meal.recipeId)
     console.log(`\n  ${MEAL_SLOT_LABELS[meal.slot]}: ${recipe?.name ?? meal.recipeId}  (×${meal.scale})`)
     for (const ing of meal.ingredients) {
-      const product = PRODUCTS_BY_ID.get(ing.productId)
-      const amount =
-        ing.pieces !== undefined
-          ? `${ing.pieces} szt. (${ing.grams} g)`
-          : product?.displayUnit === 'ml' && product.densityGPerMl
-            ? `${Math.round(ing.grams / product.densityGPerMl)} ml`
-            : `${ing.grams} g`
-      console.log(`      ${(product?.name ?? ing.productId).padEnd(38)} ${amount}`)
+      console.log(`      ${ing.name.padEnd(38)} ${formatIngredientAmount(ing)}`)
+    }
+    if (recipe && recipe.spices.length > 0) {
+      console.log(`      przyprawy: ${recipe.spices.join(', ')}`)
     }
     console.log(
       `      → ${meal.macros.kcal} kcal | ${meal.macros.proteinG} B | ` +

@@ -49,7 +49,17 @@ export const PRESET_PROFILE: PresetProfileInput = {
   experience: 'beginner',
 
   equipment: ['gym', 'pool', 'running'],
-  availableDays: [1, 2, 3, 4, 5, 6, 7],
+
+  /**
+   * Dni treningowe: poniedziałek, wtorek, czwartek, sobota.
+   *
+   * To dokładnie dni ze stałego rozkładu (`FIXED_WEEK_LAYOUT`): poniedziałek
+   * bieg, wtorek i czwartek siłownia, sobota basen. Wcześniej zaznaczony był
+   * cały tydzień, a rozkład wyliczał się z aktywności i doświadczenia.
+   * Profil zapisany już w przeglądarce ma nadal siedem dni i to nie szkodzi —
+   * stały układ obowiązuje, dopóki jego dni są wśród dostępnych.
+   */
+  availableDays: [1, 2, 4, 6],
   emphasis: 'lowerBody',
   sessionMinutes: 60,
   injuries: [],

@@ -8,6 +8,7 @@ import type {
   Uuid,
 } from '@/domain/types'
 import {
+  DEFAULT_PLAN_WEEKS,
   generatePlan,
   planTimeline,
   type PlanTimeline,
@@ -20,9 +21,11 @@ import {
 } from '@/domain/training/history'
 import { MissingPlanInputsError, missingPlanInputs } from '@/domain/training/planInputs'
 import { applyProgression, evaluateProgression } from '@/domain/training/progression'
-import { BLOCK_LENGTH_WEEKS } from '@/domain/training/mesocycle'
-import { diffDays, startOfWeek, weekOrderIndex } from '@/domain/dates'
-import { EXERCISES_BY_ID, EXERCISE_CATALOG } from '@/lib/catalog'
+import { BLOCK_LENGTH_WEEKS, weekLoad } from '@/domain/training/mesocycle'
+import { runSession, swimSession } from '@/domain/training/cardio'
+import { estimateMinutes, plannedWorkoutExercise } from '@/domain/training/workout'
+import { addDays, diffDays, startOfWeek, weekOrderIndex } from '@/domain/dates'
+import { exercisePlacement, WORKOUTS, WORKOUT_EXERCISES_BY_ID } from '@/lib/catalog'
 import { alive, db, newId, stamp } from './db'
 
 /**
@@ -55,6 +58,21 @@ export interface GeneratePlanOptions {
   carryLoads?: boolean
   /** Wyłącza zachowanie pozycji w mezocyklu. */
   preserveBlockPosition?: boolean
+}
+
+export interface ExtendedPlanResult extends GeneratedPlanResult {
+  /**
+   * `extended` — tygodnie dopisane do istniejącego planu (ten sam `planId`,
+   * ta sama wersja, dotychczasowe tygodnie nietknięte).
+   * `created` — powstał nowy plan, bo nie było do czego dopisywać.
+   */
+  mode: 'extended' | 'created'
+  /** Ile tygodni doszło. */
+  addedWeeks: number
+  /** Numer pierwszego dopisanego tygodnia (liczony od zera). */
+  firstWeekIndex: number
+  /** Sobota, od której zaczyna się pierwszy dopisany tydzień. */
+  firstWeekStart: IsoDate
 }
 
 export const planRepo = {
@@ -108,7 +126,7 @@ export const planRepo = {
       // więc plan pozostaje odtwarzalny.
       profile: withCardioBaselines(profile, cardioFromLogs),
       startDate,
-      exercises: EXERCISE_CATALOG,
+      workouts: WORKOUTS,
       knownLoads,
       blockOffsetWeeks,
       ...(options.weeks === undefined ? {} : { weeks: options.weeks }),
@@ -160,6 +178,173 @@ export const planRepo = {
       blockOffsetWeeks,
       cardioFromLogs,
     }
+  },
+
+  /**
+   * DOPISUJE kolejne tygodnie do istniejącego planu.
+   *
+   * Tak działa przycisk „wygeneruj plan na kolejne dwa tygodnie": każde
+   * kliknięcie dokłada dwa tygodnie, których jeszcze nie ma — pierwszy raz
+   * tygodnie 3–4, drugi raz 5–6, i tak dalej. Dotychczasowe tygodnie zostają
+   * w planie razem z logami; nie ma archiwizacji ani nowej wersji, bo nie
+   * powstaje nowy plan, tylko dłuższy ten sam.
+   *
+   * Dlaczego to nie jest to samo, co `generateAndSave`: tamta funkcja zaczyna
+   * plan od dziś i archiwizuje poprzedni, więc drugie kliknięcie nadpisywało
+   * te same dwa tygodnie zamiast dodać następne. Przy dopisywaniu numeracja
+   * tygodni jest ciągła, więc `applyWeekProgression` i przełącznik tygodni
+   * w zakładce Plan widzą cały ciąg — a nie dwa rozdzielne plany.
+   *
+   * Nowy plan powstaje tylko w dwóch sytuacjach:
+   *  - nie ma aktywnego planu,
+   *  - plan skończył się PRZED bieżącym tygodniem. Dopisanie tygodni
+   *    w przeszłości dałoby sesje, których nikt nie zrobi, a przerwa
+   *    w kalendarzu rozjechałaby numerację tygodni z datami.
+   *
+   * Rytm bloków 3 + 1 biegnie dalej: dopisany blok startuje z przesunięciem
+   * poprzedniego plus jego długość, więc deload wypada w swoim terminie.
+   */
+  async extendOrGenerate(
+    profile: Profile,
+    today: IsoDate,
+    options: GeneratePlanOptions = {},
+  ): Promise<ExtendedPlanResult> {
+    const gaps = missingPlanInputs(profile)
+    if (gaps.length > 0) throw new MissingPlanInputsError(gaps)
+
+    const previous = await planRepo.active()
+    const nextWeekStart = previous
+      ? addDays(startOfWeek(previous.startDate), previous.weeks * 7)
+      : null
+
+    // Brak planu albo dziura w kalendarzu → zwykłe generowanie od dziś.
+    if (!previous || !nextWeekStart || diffDays(nextWeekStart, startOfWeek(today)) > 0) {
+      const created = await planRepo.generateAndSave(profile, today, options)
+      return {
+        ...created,
+        mode: 'created',
+        addedWeeks: created.plan.weeks,
+        firstWeekIndex: 0,
+        firstWeekStart: startOfWeek(created.plan.startDate),
+      }
+    }
+
+    const knownLoads =
+      options.carryLoads === false ? new Map<string, number>() : await planRepo.achievedLoads()
+    const cardioFromLogs =
+      options.carryLoads === false ? {} : await planRepo.achievedCardio(profile, today)
+
+    const blockOffsetWeeks =
+      options.preserveBlockPosition === false
+        ? 0
+        : ((previous.blockOffsetWeeks ?? 0) + previous.weeks) % BLOCK_LENGTH_WEEKS
+
+    const draft = generatePlan({
+      profile: withCardioBaselines(profile, cardioFromLogs),
+      startDate: nextWeekStart,
+      workouts: WORKOUTS,
+      knownLoads,
+      blockOffsetWeeks,
+      weeks: options.weeks ?? DEFAULT_PLAN_WEEKS,
+      // To samo ziarno, co przy pierwszym generowaniu — dopisane tygodnie mają
+      // te same ćwiczenia, inaczej progresji nie da się śledzić przez granicę.
+      seed: options.seed ?? profile.id,
+    })
+
+    const now = stamp()
+    const sessions: PlannedSession[] = draft.sessions.map((s) => ({
+      id: newId(),
+      planId: previous.id,
+      weekIndex: previous.weeks + s.weekIndex,
+      dayOfWeek: s.dayOfWeek,
+      date: s.date,
+      type: s.type,
+      phase: s.phase,
+      payload: s.payload,
+      updatedAt: now,
+      deletedAt: null,
+    }))
+
+    const plan: TrainingPlan = {
+      ...previous,
+      weeks: previous.weeks + draft.weeks,
+      profileSnapshot: profile,
+      updatedAt: now,
+    }
+
+    await db.transaction('rw', db.trainingPlans, db.plannedSessions, async () => {
+      await db.trainingPlans.put(plan)
+      await db.plannedSessions.bulkAdd(sessions)
+    })
+
+    return {
+      plan,
+      sessionCount: sessions.length,
+      warnings: draft.warnings,
+      carriedLoadCount: knownLoads.size,
+      blockOffsetWeeks,
+      cardioFromLogs,
+      mode: 'extended',
+      addedWeeks: draft.weeks,
+      firstWeekIndex: previous.weeks,
+      firstWeekStart: nextWeekStart,
+    }
+  },
+
+  /**
+   * Podmienia ćwiczenie w zaplanowanej sesji na jego alternatywę z arkusza.
+   *
+   * Po co: arkusz podaje dwie alternatywy dla każdego ćwiczenia i pisze wprost,
+   * kiedy ich użyć — „gdy ławka i sztanga są zajęte". Bez podmiany w planie
+   * trening zrobiony na wariancie nie miałby gdzie się zapisać: log wskazuje na
+   * `exerciseId`, więc progresja liczyłaby się dla ćwiczenia, którego nie było.
+   *
+   * Wariant wchodzi z WŁASNYMI parametrami — swoje serie, powtórzenia, przerwa
+   * i ciężar startowy. Odziedziczenie parametrów ćwiczenia zastępowanego byłoby
+   * cichą zmianą planu trenera (Glute Bridge nie robi się na 30 kg, bo tyle
+   * wychodziło na Hip Thruście).
+   *
+   * Ciężar bierzemy z logu, gdy ten wariant był już kiedyś robiony — tak samo
+   * jak przy generowaniu planu.
+   */
+  async swapExercise(
+    sessionId: Uuid,
+    nextExerciseId: string,
+  ): Promise<PlannedSession | undefined> {
+    const session = await planRepo.byId(sessionId)
+    if (!session || session.payload.kind !== 'strength') return undefined
+
+    const placement = exercisePlacement(nextExerciseId)
+    if (!placement) return undefined
+
+    // Który wpis w sesji należy do tego samego miejsca w treningu.
+    const slotExerciseIds = new Set(
+      [placement.slot.main, ...placement.slot.alternatives].map((e) => e.id),
+    )
+    const payload = session.payload
+    const index = payload.exercises.findIndex((e) => slotExerciseIds.has(e.exerciseId))
+    if (index === -1) return undefined
+    if (payload.exercises[index]?.exerciseId === nextExerciseId) return session
+
+    const knownLoads = await planRepo.achievedLoads()
+    const replacement = plannedWorkoutExercise(placement.exercise, {
+      deload: session.phase === 'deload',
+      knownWeightKg: knownLoads.get(nextExerciseId),
+    })
+
+    const exercises = payload.exercises.map((e, i) => (i === index ? replacement : e))
+    const updated: PlannedSession = {
+      ...session,
+      payload: {
+        ...payload,
+        exercises,
+        estimatedMinutes: Math.round(estimateMinutes(exercises)),
+      },
+      updatedAt: stamp(),
+    }
+
+    await db.plannedSessions.put(updated)
+    return updated
   },
 
   /** Aktualne ciężary robocze z logu treningowego, per `exerciseId`. */
@@ -234,17 +419,18 @@ export const planRepo = {
    * zerwałoby powiązanie z historią. Zalogowane sesje zostają w liczniku
    * `keptLogged` i NIE są usuwane — trening, który się odbył, nie przestaje
    * być faktem tylko dlatego, że reszta tygodnia wypada.
+   *
+   * **Nie ma dziś przycisku w interfejsie** — jego miejsce zajęła aktualizacja
+   * tygodnia z historii (`refreshWeekFromHistory`), o którą poprosiła
+   * użytkowniczka. Funkcja zostaje wraz z testami: kasowanie tygodnia wyjazdu
+   * jest realną potrzebą, a przywrócenie go to dodanie karty, nie odtwarzanie
+   * logiki miękkiego usuwania z zachowaniem logów.
    */
   async deleteWeek(planId: Uuid, weekIndex: number): Promise<DeleteWeekSummary> {
     const sessions = await planRepo.sessionsForWeek(planId, weekIndex)
     if (sessions.length === 0) return { removed: 0, keptLogged: 0 }
 
-    const loggedSessionIds = new Set(
-      alive(await db.sessionLogs.toArray())
-        .map((log) => log.plannedSessionId)
-        .filter((id): id is Uuid => id !== null),
-    )
-
+    const loggedSessionIds = await loggedPlannedSessionIds()
     const now = stamp()
     const toRemove = sessions.filter((session) => !loggedSessionIds.has(session.id))
 
@@ -307,7 +493,7 @@ export async function resyncPlan(
   const draft = generatePlan({
     profile: withCardioBaselines(profile, await planRepo.achievedCardio(profile, fromDate)),
     startDate: plan.startDate,
-    exercises: EXERCISE_CATALOG,
+    workouts: WORKOUTS,
     weeks: plan.weeks,
     knownLoads: await planRepo.achievedLoads(),
     blockOffsetWeeks: plan.blockOffsetWeeks ?? 0,
@@ -429,9 +615,23 @@ export interface ProgressionSummary {
  * Sesje kojarzymy po dniu tygodnia — rozkład jest stały przez cały plan,
  * więc „poniedziałkowa siła" z tygodnia N ma swój odpowiednik w N+1.
  */
+export interface WeekProgressionOptions {
+  /**
+   * Pomija sesje docelowe, które mają już wpis w logu.
+   *
+   * Domyślnie wyłączone, bo progresja uruchamiana po zapisaniu treningu dotyczy
+   * tygodnia PRZYSZŁEGO, gdzie logów nie ma. Włącza to ręczna aktualizacja
+   * tygodnia (`refreshWeekFromHistory`), która może trafić na tydzień częściowo
+   * już wykonany — przepisywanie ciężarów pod zapisaną sesją zmieniałoby plan,
+   * względem którego trening został oceniony.
+   */
+  skipLoggedTargets?: boolean
+}
+
 export async function applyWeekProgression(
   planId: Uuid,
   targetWeekIndex: number,
+  options: WeekProgressionOptions = {},
 ): Promise<ProgressionSummary> {
   const sourceWeekIndex = targetWeekIndex - 1
   const empty: ProgressionSummary = {
@@ -447,7 +647,10 @@ export async function applyWeekProgression(
     planRepo.sessionsForWeek(planId, targetWeekIndex),
   ])
 
-  const targetByDay = new Map(targetSessions.map((s) => [s.dayOfWeek, s]))
+  const skipIds = options.skipLoggedTargets ? await loggedPlannedSessionIds() : null
+  const targetByDay = new Map(
+    targetSessions.filter((s) => !skipIds?.has(s.id)).map((s) => [s.dayOfWeek, s]),
+  )
   const entries: ExerciseProgression[] = []
   const updates: PlannedSession[] = []
   const now = stamp()
@@ -478,7 +681,7 @@ export async function applyWeekProgression(
       if (logged.length === 0) return targetExercise
 
       const pattern: MovementPattern =
-        EXERCISES_BY_ID.get(targetExercise.exerciseId)?.pattern ?? 'isolation'
+        WORKOUT_EXERCISES_BY_ID.get(targetExercise.exerciseId)?.pattern ?? 'isolation'
 
       const result = evaluateProgression({
         planned: sourceExercise.sets,
@@ -488,7 +691,7 @@ export async function applyWeekProgression(
 
       entries.push({
         exerciseId: targetExercise.exerciseId,
-        exerciseName: EXERCISES_BY_ID.get(targetExercise.exerciseId)?.name ?? targetExercise.exerciseId,
+        exerciseName: WORKOUT_EXERCISES_BY_ID.get(targetExercise.exerciseId)?.name ?? targetExercise.exerciseId,
         verdict: result.verdict,
         suggestedWeightKg: result.suggestedWeightKg,
         reason: result.reason,
@@ -512,4 +715,160 @@ export async function applyWeekProgression(
   }
 
   return { targetWeekIndex, sourceWeekIndex, updatedSessions: updates.length, entries }
+}
+
+// ─────────────────────────── Aktualizacja tygodnia z historii
+
+export interface CarriedLoad {
+  exerciseId: string
+  exerciseName: string
+  weightKg: number
+}
+
+export interface WeekRefreshSummary {
+  weekIndex: number
+  /** Tydzień, z którego wzięła się progresja. Null dla pierwszego tygodnia planu. */
+  sourceWeekIndex: number | null
+  /** Sesje siłowe zmienione progresją z poprzedniego tygodnia. */
+  progressedSessions: number
+  progression: ExerciseProgression[]
+  /** Ćwiczenia, którym ustawiono ciężar z historii spoza poprzedniego tygodnia. */
+  carried: CarriedLoad[]
+  /** Sesje cardio przeliczone na formę z odbytych sesji. */
+  cardioSessions: number
+  cardioFromLogs: AchievedCardio
+  /** Sesje pominięte, bo są już zalogowane. */
+  keptLogged: number
+  /** Ile sesji łącznie zapisano na nowo. */
+  updatedSessions: number
+}
+
+/**
+ * Przelicza JEDEN tydzień planu na podstawie tego, co już zostało zrobione.
+ *
+ * Zastępuje dawny przycisk „usuń plan na tydzień". Powód zamiany: usuwanie było
+ * czynnością na tydzień, którego nie będzie, a codzienna potrzeba jest odwrotna —
+ * tydzień JEST, tylko jego liczby pochodzą z momentu generowania planu i nie
+ * wiedzą o treningach zapisanych od tamtej pory.
+ *
+ * Trzy źródła danych, w tej kolejności — od najbardziej do najmniej konkretnego:
+ *
+ *  1. **Log tygodnia poprzedniego** → progresja per ćwiczenie (`evaluateProgression`).
+ *     To samo, co dzieje się automatycznie po zapisaniu treningu; tutaj można
+ *     to wywołać ręcznie, także po poprawieniu wpisu w logu.
+ *  2. **Cała historia** → ciężar roboczy dla ćwiczeń, których w poprzednim
+ *     tygodniu nie było (`latestWorkingLoads`). Bez tego kroku tydzień pierwszy
+ *     nowego bloku i ćwiczenia trenowane rzadziej niż raz w tygodniu zostawałyby
+ *     z ciężarem „z sufitu".
+ *  3. **Odbyte sesje cardio** → dystans i tempo (`achievedCardio`). Bieganie
+ *     i pływanie mają swoją progresję tak samo jak siła.
+ *
+ * Sesje z zapisanym treningiem są POMIJANE. Trening, który się odbył, jest
+ * faktem — przepisanie planu pod nim zmieniłoby to, względem czego został
+ * oceniony, a przy okazji rozjechałoby statystykę realizacji.
+ */
+export async function refreshWeekFromHistory(
+  profile: Profile,
+  weekIndex: number,
+): Promise<WeekRefreshSummary | null> {
+  const plan = await planRepo.active()
+  if (!plan || weekIndex < 0 || weekIndex >= plan.weeks) return null
+
+  const progression =
+    weekIndex > 0
+      ? await applyWeekProgression(plan.id, weekIndex, { skipLoggedTargets: true })
+      : null
+
+  // Sesje czytamy PO progresji — inaczej drugi przebieg nadpisałby jej wynik
+  // ciężarem z historii, czyli cofnąłby właśnie policzoną zmianę.
+  const sessions = await planRepo.sessionsForWeek(plan.id, weekIndex)
+  const loggedIds = await loggedPlannedSessionIds()
+  const openSessions = sessions.filter((session) => !loggedIds.has(session.id))
+
+  const progressedExerciseIds = new Set(progression?.entries.map((e) => e.exerciseId) ?? [])
+  const knownLoads = await planRepo.achievedLoads()
+  const weekStart = addDays(startOfWeek(plan.startDate), weekIndex * 7)
+  const cardioFromLogs = await planRepo.achievedCardio(profile, weekStart)
+  const baselines = withCardioBaselines(profile, cardioFromLogs)
+  const load = weekLoad(weekIndex, plan.weeks, profile.goal, plan.blockOffsetWeeks ?? 0)
+
+  const carried: CarriedLoad[] = []
+  const updates: PlannedSession[] = []
+  const now = stamp()
+  let cardioSessions = 0
+
+  for (const session of openSessions) {
+    if (session.payload.kind === 'strength') {
+      const payload = session.payload as StrengthPayload
+      let changed = false
+
+      const exercises = payload.exercises.map((exercise) => {
+        // Ćwiczenie objęte progresją z poprzedniego tygodnia już ma swój ciężar.
+        if (progressedExerciseIds.has(exercise.exerciseId)) return exercise
+
+        const known = knownLoads.get(exercise.exerciseId)
+        if (known === undefined) return exercise
+        if (exercise.sets.every((set) => set.weightKg === known)) return exercise
+
+        changed = true
+        carried.push({
+          exerciseId: exercise.exerciseId,
+          exerciseName: WORKOUT_EXERCISES_BY_ID.get(exercise.exerciseId)?.name ?? exercise.exerciseId,
+          weightKg: known,
+        })
+        return { ...exercise, sets: exercise.sets.map((set) => ({ ...set, weightKg: known })) }
+      })
+
+      if (changed) {
+        updates.push({ ...session, payload: { ...payload, exercises }, updatedAt: now })
+      }
+      continue
+    }
+
+    if (session.payload.kind === 'run' && cardioFromLogs.run) {
+      // Wariant biegu bierzemy z sesji, nie z profilu: to plan zdecydował,
+      // czy ten dzień jest biegiem spokojnym, czy interwałami.
+      const variant = session.payload.intervals === null ? 'easy' : 'intervals'
+      const payload = runSession(profile.experience, load, variant, baselines.runBaseline)
+      if (payload.distanceM !== session.payload.distanceM ||
+        payload.targetPaceSecPerKm !== session.payload.targetPaceSecPerKm) {
+        cardioSessions++
+        updates.push({ ...session, payload, updatedAt: now })
+      }
+      continue
+    }
+
+    if (session.payload.kind === 'swim' && cardioFromLogs.swim) {
+      const payload = swimSession(profile.experience, load, baselines.swimBaseline)
+      if (payload.distanceM !== session.payload.distanceM) {
+        cardioSessions++
+        updates.push({ ...session, payload, updatedAt: now })
+      }
+    }
+  }
+
+  if (updates.length > 0) {
+    await db.plannedSessions.bulkPut(updates)
+  }
+
+  return {
+    weekIndex,
+    sourceWeekIndex: weekIndex > 0 ? weekIndex - 1 : null,
+    progressedSessions: progression?.updatedSessions ?? 0,
+    progression: progression?.entries ?? [],
+    carried,
+    cardioSessions,
+    cardioFromLogs,
+    keptLogged: sessions.length - openSessions.length,
+    updatedSessions: (progression?.updatedSessions ?? 0) + updates.length,
+  }
+}
+
+/** Identyfikatory zaplanowanych sesji, do których istnieje wpis w logu. */
+async function loggedPlannedSessionIds(): Promise<Set<Uuid>> {
+  return new Set(
+    alive(await db.sessionLogs.toArray())
+      .map((log) => log.plannedSessionId)
+      .filter((id): id is Uuid => id !== null),
+  )
 }

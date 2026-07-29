@@ -12,8 +12,11 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { configure } from '@testing-library/dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import type { Profile } from '@/domain/types'
+import type { Profile, StrengthPayload } from '@/domain/types'
 import { macros } from '@/domain/calc/macros'
+import { dishCategory, DISH_CATEGORY_LABELS } from '@/domain/diet/category'
+import { SWEET_SNACK } from '@/domain/diet/sweetSnack'
+import { DIET_CATALOG, workoutById } from '@/lib/catalog'
 import { addDays, isoWeekday, startOfWeek, todayIso } from '@/domain/dates'
 import { isMeasurementDay } from '@/features/today/WeeklyCheckInCard'
 import { sessionTitle } from '@/lib/format'
@@ -209,7 +212,7 @@ describe('ekran Dziś', () => {
     renderAt('/')
 
     expect(await screen.findByText('Plan się zakończył')).toBeDefined()
-    expect(screen.getByText('Wygeneruj plan na kolejne 2 tygodnie')).toBeDefined()
+    expect(screen.getByText('Dopisz kolejne 2 tygodnie')).toBeDefined()
   })
 
   it('w ostatnim tygodniu planu proponuje odnowienie zawczasu', async () => {
@@ -253,7 +256,7 @@ describe('ekran Dziś', () => {
 
     await screen.findByText('Pozostało dziś')
     expect(screen.getByText('Słodka przekąska')).toBeDefined()
-    expect(screen.getByText(/budżet 100 kcal/)).toBeDefined()
+    expect(screen.getByText(new RegExp(`budżet ${SWEET_SNACK.kcal} kcal`))).toBeDefined()
 
     // Posiłki z planu mają o rezerwę MNIEJ niż cel dzienny — inaczej przekąska
     // zawsze łamałaby bilans dnia.
@@ -272,7 +275,7 @@ describe('ekran Dziś', () => {
       const snack = logs.find((log) => log.slot === 'snack')
       expect(snack?.label).toBe('dwie kostki czekolady')
       // Formularz startuje z odłożonym budżetem, więc kalorii nie trzeba wpisywać.
-      expect(snack?.macros.kcal).toBe(100)
+      expect(snack?.macros).toEqual(SWEET_SNACK)
     })
   })
 
@@ -408,6 +411,23 @@ describe('ekran Plan', () => {
     expect(week0[0]?.date).toBe(weekStart)
   })
 
+  it('KRYTYCZNE: tydzień AKTUALIZUJE się z historii — nie ma już usuwania tygodnia', async () => {
+    const profile = await seedProfile()
+    const weekStart = startOfWeek(todayIso())
+    await planRepo.generateAndSave(profile, weekStart, { weeks: 2 })
+
+    renderAt('/plan')
+    await screen.findByText(/Wersja 1 · 2 tygodni/)
+
+    expect(screen.getByText('Aktualizuj plan na ten tydzień')).toBeDefined()
+    expect(screen.queryByText(/Usuń plan na tydzień/)).toBeNull()
+    expect(screen.queryByText('Nie trenuję w tym tygodniu')).toBeNull()
+
+    // Bez zalogowanych treningów aktualizacja mówi to wprost, zamiast milczeć.
+    fireEvent.click(screen.getByRole('button', { name: /Aktualizuj tydzień 1 z historii/ }))
+    expect(await screen.findByText('Bez zmian')).toBeDefined()
+  })
+
   it('każdy dzień ma przycisk dopisania treningu poza planem', async () => {
     const profile = await seedProfile()
     const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
@@ -427,13 +447,24 @@ describe('ekran Plan', () => {
     const profile = await seedProfile()
     const { plan } = await planRepo.generateAndSave(profile, todayIso(), { weeks: 4 })
     const week0 = await planRepo.sessionsForWeek(plan.id, 0)
-    const thirdDay = week0[2]
+    /**
+     * OSTATNI dzień pokazanego tygodnia, nie trzeci z listy.
+     *
+     * Pierwszy tydzień planu jest częściowy (plan startuje dziś, a tydzień
+     * w sobotę), więc liczba kart zależy od dnia, w którym testy biegną —
+     * sztywny indeks przestawał istnieć raz w tygodniu. Bierzemy dzień z DANYCH
+     * i kartę o tym samym numerze.
+     */
+    const targetDay = week0[week0.length - 1]
 
     renderAt('/plan')
     await screen.findByText(/Wersja 1 · 4 tygodni/)
 
-    // Trzeci dzień tygodnia, nie „dziś" — o to chodzi w przeniesieniu tutaj.
-    fireEvent.click(screen.getAllByText('+ Dopisz trening poza planem')[2] as HTMLElement)
+    // Inny dzień niż „dziś", jeśli tydzień ma więcej niż jedną kartę —
+    // o to chodzi w przeniesieniu dopisywania treningu do zakładki Plan.
+    const buttons = screen.getAllByText('+ Dopisz trening poza planem')
+    expect(buttons).toHaveLength(week0.length)
+    fireEvent.click(buttons[week0.length - 1] as HTMLElement)
     expect(await screen.findByText(/Trening poza planem —/)).toBeDefined()
 
     // Domyślnie spacer: pierwsze pole to dystans w metrach.
@@ -444,7 +475,7 @@ describe('ekran Plan', () => {
     fireEvent.click(screen.getByText('Zapisz trening'))
 
     await waitFor(async () => {
-      const logs = await sessionLogRepo.byDate(thirdDay!.date)
+      const logs = await sessionLogRepo.byDate(targetDay!.date)
       const extra = logs.filter((log) => log.plannedSessionId === null)
       expect(extra).toHaveLength(1)
       expect(extra[0]?.type).toBe('walk')
@@ -566,6 +597,35 @@ describe('ekran Dieta', () => {
     // Trzy posiłki z solvera; słodka przekąska nie ma składników ani zamienników.
     expect(screen.getAllByText('Składniki i przygotowanie')).toHaveLength(3)
     expect(screen.getAllByText('Zamień')).toHaveLength(3)
+  })
+
+  it('KRYTYCZNE: zamiana posiłku to pełna lista z kategorią i kaloriami', async () => {
+    const profile = await seedProfile()
+    const weekStart = startOfWeek(todayIso())
+    await dietRepo.generateWeek(profile, weekStart, TARGETS)
+    renderAt('/dieta')
+
+    await screen.findByText('Pozostało dziś')
+    fireEvent.click(screen.getAllByText('Zamień')[0] as HTMLElement)
+
+    // Nagłówek mówi, ile pozycji jest w liście — dawniej było ich zawsze pięć.
+    const intro = await screen.findByText(/Wszystkie przepisy na ten posiłek/)
+    const count = Number(/\((\d+)\)/.exec(intro.textContent ?? '')?.[1])
+    expect(count).toBeGreaterThan(5)
+
+    // Kategorie dania jako nagłówki grup i kalorie przy każdej pozycji.
+    const options = await dietRepo.substitutesFor(profile, todayIso(), 'lunch', TARGETS)
+    const categories = new Set(
+      options.map((option) => {
+        const recipe = DIET_CATALOG.recipes.find((r) => r.id === option.recipeId)
+        return DISH_CATEGORY_LABELS[dishCategory(recipe!)]
+      }),
+    )
+    expect(categories.size).toBeGreaterThan(1)
+    for (const label of categories) {
+      expect(screen.getByText(new RegExp(`^${label} · \\d+$`)), label).toBeDefined()
+    }
+    expect(screen.getAllByText(/^\d+ kcal$/).length).toBeGreaterThan(5)
   })
 })
 
@@ -902,6 +962,58 @@ describe('ekran sesji treningowej', () => {
     // Nagłówki kolumn tabeli serii.
     expect(screen.getAllByText('Powt.').length).toBeGreaterThan(0)
     expect(screen.getAllByText('RPE').length).toBeGreaterThan(0)
+  })
+
+  it('KRYTYCZNE: sesja siłowa to trening z arkusza — z rozgrzewką i techniką', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, startOfWeek(todayIso()), { weeks: 4 })
+    const strength = (await planRepo.sessionsForWeek(plan.id, 0)).find(
+      (s) => s.payload.kind === 'strength',
+    )
+    const payload = strength!.payload as StrengthPayload
+    const workout = workoutById(payload.workoutId)!
+
+    renderAt(`/trening/${strength!.id}`)
+    await screen.findByText('Zapisz jako wykonane')
+
+    // Nazwa treningu z arkusza. Nawiasy w „Trening A (FBW A)" trzeba uciec —
+    // w regexie byłyby grupą i wzorzec przestałby pasować.
+    const escaped = workout.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    expect(screen.getByText(new RegExp(escaped))).toBeDefined()
+    // Pięć ćwiczeń, każde pod swoją nazwą z arkusza.
+    for (const slot of workout.slots) {
+      expect(screen.getByText(slot.main.name), slot.main.id).toBeDefined()
+    }
+    // Rozgrzewka jest pod ręką w sesji, nie w osobnej zakładce.
+    expect(screen.getByText('Rozgrzewka — 5–7 minut')).toBeDefined()
+    // Tempo i przerwa z arkusza w podpowiedzi ćwiczenia.
+    expect(screen.getAllByText(new RegExp(`tempo ${workout.slots[0]!.main.tempo}`)).length)
+      .toBeGreaterThan(0)
+  })
+
+  it('KRYTYCZNE: alternatywa z arkusza podmienia ćwiczenie w planie', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, startOfWeek(todayIso()), { weeks: 4 })
+    const strength = (await planRepo.sessionsForWeek(plan.id, 0)).find(
+      (s) => s.payload.kind === 'strength',
+    )
+    const payload = strength!.payload as StrengthPayload
+    const slot = workoutById(payload.workoutId)!.slots[0]!
+
+    renderAt(`/trening/${strength!.id}`)
+    await screen.findByText('Zapisz jako wykonane')
+
+    fireEvent.click(screen.getAllByText(/Inne warianty \(2\)/)[0] as HTMLElement)
+    const alternative = slot.alternatives[0]!
+    fireEvent.click(await screen.findByText(alternative.name))
+
+    // Podmiana idzie do PLANU, nie tylko do ekranu.
+    await waitFor(async () => {
+      const reloaded = await planRepo.byId(strength!.id)
+      const after = reloaded?.payload as StrengthPayload
+      expect(after.exercises[0]?.exerciseId).toBe(alternative.id)
+      expect(after.exercises[0]?.sets).toHaveLength(alternative.sets)
+    })
   })
 
   it('pokazuje plan biegu i pola wykonania dla sesji cardio', async () => {

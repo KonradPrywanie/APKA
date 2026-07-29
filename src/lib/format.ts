@@ -1,4 +1,4 @@
-import type { PlannedSession, RunPayload, StrengthPayload, SwimPayload } from '@/domain/types'
+import type { PlannedSession, RunPayload, StrengthPayload, SwimPayload, Unit } from '@/domain/types'
 import { SESSION_TYPE_LABELS } from './labels'
 
 const FOCUS_LABELS: Record<StrengthPayload['focus'], string> = {
@@ -118,13 +118,60 @@ export function formatWeekRange(weekStartIso: string, weekEndIso: string): strin
   return `${formatDayMonth(weekStartIso)} – ${formatDayMonth(weekEndIso)}`
 }
 
-/** Odmiana po liczebniku: 1 tydzień, 2–4 tygodnie, 5+ tygodni. */
+/**
+ * Ilość składnika do wyświetlenia.
+ *
+ * Gramy i mililitry bez zmian, sztuki z przecinkiem dziesiętnym i skrótem „szt".
+ * Gdy przepis nie podaje ilości („Czosnek", „Sok z cytryny"), pokazujemy zapis
+ * ze źródła albo „do smaku" — nigdy wymyślonej liczby.
+ */
+export function formatIngredientAmount(ingredient: {
+  amount: number | null
+  unit: Unit
+  label?: string
+}): string {
+  if (ingredient.amount === null) return ingredient.label || 'do smaku'
+  const value = amountText(ingredient.amount)
+  return ingredient.unit === 'piece' ? `${value} szt` : `${value} ${ingredient.unit}`
+}
+
+/**
+ * Liczba ilości — całości bez przecinka, ułamki z przecinkiem.
+ *
+ * NIE przez `pl(value, 0)`: tamta funkcja obcina końcowe zera po
+ * `toFixed(decimals)`, więc przy zerowej liczbie miejsc „240" robiło się „24",
+ * a „60 g makaronu" pokazywało się jako „6 g". Wyszło z podglądu jadłospisu
+ * (`scripts/dietReport.ts`) — testy tego nie widziały, bo sprawdzały liczby
+ * w bazie, nie napis na ekranie.
+ */
+function amountText(amount: number): string {
+  return Number.isInteger(amount) ? String(amount) : pl(amount, 1)
+}
+
+/**
+ * Odmiana po liczebniku — trzy formy, jak wymaga polski.
+ *
+ * `[1, 2–4, 5+]`, z wyjątkiem nastek: „12 tygodni", nie „12 tygodnie".
+ * Jedno miejsce na tę regułę, bo interfejs liczy różne rzeczy (tygodnie,
+ * sesje, treningi) i każda kopia tej logiki rozjeżdżałaby się osobno.
+ */
+export function countLabel(count: number, forms: [string, string, string]): string {
+  const [one, few, many] = forms
+  if (count === 1) return `${count} ${one}`
+  const rest = count % 10
+  const teens = count % 100
+  const isFew = rest >= 2 && rest <= 4 && !(teens >= 12 && teens <= 14)
+  return `${count} ${isFew ? few : many}`
+}
+
+/** 1 tydzień, 2–4 tygodnie, 5+ tygodni. */
 export function weeksLabel(weeks: number): string {
-  if (weeks === 1) return '1 tydzień'
-  const rest = weeks % 10
-  const teens = weeks % 100
-  const plural = rest >= 2 && rest <= 4 && !(teens >= 12 && teens <= 14)
-  return `${weeks} ${plural ? 'tygodnie' : 'tygodni'}`
+  return countLabel(weeks, ['tydzień', 'tygodnie', 'tygodni'])
+}
+
+/** 1 sesja, 2–4 sesje, 5+ sesji. */
+export function sessionsLabel(count: number): string {
+  return countLabel(count, ['sesja', 'sesje', 'sesji'])
 }
 
 function formatIso(isoDate: string, options: Intl.DateTimeFormatOptions): string {

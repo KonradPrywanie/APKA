@@ -1,12 +1,4 @@
-import type {
-  DietRestrictions,
-  IsoDate,
-  Macros,
-  MealSlot,
-  MealSplit,
-  Product,
-  Recipe,
-} from '../types'
+import type { DietRestrictions, IsoDate, Macros, MealSlot, MealSplit, Recipe } from '../types'
 import { addDays } from '../dates'
 import { randomInt, rngFromSeed } from '../rng'
 import { eligibleRecipes } from './eligibility'
@@ -34,7 +26,6 @@ export const DEFAULT_TOLERANCE: DietTolerance = { kcal: 0.05, macro: 0.1 }
 
 export interface DietCatalog {
   recipes: readonly Recipe[]
-  products: ReadonlyMap<string, Product>
 }
 
 export interface SolveDayInput {
@@ -141,12 +132,10 @@ function costContextFrom(input: SolveDayInput): CostContext {
  * Zwraca `null`, gdy wykluczenia nie pozostawiają opcji dla któregoś slotu.
  */
 export function solveDay(input: SolveDayInput): DietDay | null {
-  const { products } = input.catalog
-
-  const pool = eligibleRecipes(input.catalog.recipes, products, input.restrictions)
+  const pool = eligibleRecipes(input.catalog.recipes, input.restrictions)
   if (pool.length === 0) return null
 
-  const slotOptions = MEAL_SLOTS.map((slot) => buildSlotOptions(slot, pool, products))
+  const slotOptions = MEAL_SLOTS.map((slot) => buildSlotOptions(slot, pool))
   if (slotOptions.some((options) => options.length === 0)) return null
 
   const ctx = costContextFrom(input)
@@ -173,16 +162,22 @@ export function solveDay(input: SolveDayInput): DietDay | null {
  * Ranking po koszcie CAŁEGO dnia, nie po podobieństwie samego posiłku:
  * zamiennik jest dobry wtedy, gdy dzień nadal trafia w makra.
  * Zwraca najlepszy mnożnik porcji dla każdego alternatywnego przepisu.
+ *
+ * Domyślnie zwraca WSZYSTKIE dostępne przepisy dla slotu, nie pierwszą piątkę.
+ * Powód: ranking odpowiada na pytanie „co najlepiej trafia w makra", a wybór
+ * posiłku bywa podejmowany z innego powodu („mam w domu tuńczyka", „nie chcę
+ * dziś mięsa"). Przy obcięciu do pięciu pozycji reszta katalogu była
+ * nieosiągalna, choć jest w bazie. `limit` zostaje dla wywołań, które
+ * potrzebują tylko czołówki.
  */
 export function findSubstitutes(
   input: SolveDayInput,
   day: DietDay,
   slot: MealSlot,
-  limit = 5,
+  limit = Number.POSITIVE_INFINITY,
 ): ScaledMeal[] {
-  const { products } = input.catalog
-  const pool = eligibleRecipes(input.catalog.recipes, products, input.restrictions)
-  const options = buildSlotOptions(slot, pool, products)
+  const pool = eligibleRecipes(input.catalog.recipes, input.restrictions)
+  const options = buildSlotOptions(slot, pool)
 
   // Słodkiej przekąski solver nie układa, więc nie ma dla niej zamienników.
   const slotIndex = (MEAL_SLOTS as readonly MealSlot[]).indexOf(slot)
@@ -251,25 +246,21 @@ export function solveWeek(input: SolveWeekInput): PlannedDietDay[] {
  * Wszystkie sensowne warianty posiłku dla slotu.
  *
  * Deduplikacja jest istotna: przy kroku 0,05 wiele mnożników po zaokrągleniu
- * gramatur daje identyczny posiłek. Bez niej przestrzeń wyszukiwania rośnie
+ * ilości daje identyczny posiłek. Bez niej przestrzeń wyszukiwania rośnie
  * kilkukrotnie bez zysku.
  */
-function buildSlotOptions(
-  slot: MealSlot,
-  recipes: readonly Recipe[],
-  products: ReadonlyMap<string, Product>,
-): ScaledMeal[] {
+function buildSlotOptions(slot: MealSlot, recipes: readonly Recipe[]): ScaledMeal[] {
   const out: ScaledMeal[] = []
   const seen = new Set<string>()
 
   for (const recipe of recipes) {
-    if (!recipe.slots.includes(slot)) continue
+    if (recipe.slot !== slot) continue
     const steps = Math.max(0, Math.round((recipe.maxScale - recipe.minScale) / SCALE_STEP))
 
     for (let i = 0; i <= steps; i++) {
       const scale = recipe.minScale + i * SCALE_STEP
-      const meal = scaleRecipe(recipe, slot, scale, products)
-      const key = `${recipe.id}|${meal.ingredients.map((ing) => ing.grams).join(',')}`
+      const meal = scaleRecipe(recipe, scale)
+      const key = `${recipe.id}|${meal.ingredients.map((ing) => ing.amount).join(',')}`
       if (seen.has(key)) continue
       seen.add(key)
       out.push(meal)

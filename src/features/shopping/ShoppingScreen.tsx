@@ -2,12 +2,10 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { ShoppingItem } from '@/domain/types'
 import { groupByCategory } from '@/domain/shopping/aggregate'
-import { formatAmount } from '@/domain/shopping/units'
 import { addDays, startOfWeek, todayIso } from '@/domain/dates'
 import { dietRepo } from '@/db/dietRepo'
 import { shoppingRepo } from '@/db/shoppingRepo'
-import { PRODUCTS_BY_ID } from '@/lib/catalog'
-import { formatDayMonth } from '@/lib/format'
+import { formatDayMonth, formatIngredientAmount } from '@/lib/format'
 import { Badge, Button, Callout, Card, Checkbox, SectionTitle, Spinner } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 
@@ -70,7 +68,7 @@ export function ShoppingScreen() {
               <SectionTitle>{group.category}</SectionTitle>
               <div className="grid">
                 {group.items.map((item) => (
-                  <ItemRow key={item.productId} listId={data.list!.id} item={item} />
+                  <ItemRow key={item.name} listId={data.list!.id} item={item} />
                 ))}
               </div>
             </Card>
@@ -83,7 +81,7 @@ export function ShoppingScreen() {
               </SectionTitle>
               <div className="grid">
                 {data.list.pantryItems.map((item) => (
-                  <ItemRow key={item.productId} listId={data.list!.id} item={item} />
+                  <ItemRow key={item.name} listId={data.list!.id} item={item} />
                 ))}
               </div>
             </Card>
@@ -105,18 +103,18 @@ export function ShoppingScreen() {
 }
 
 function ItemRow({ listId, item }: { listId: string; item: ShoppingItem }) {
-  const product = PRODUCTS_BY_ID.get(item.productId)
-  // Ilość potrzebna do jadłospisu — bez przeliczania na opakowania handlowe.
-  const amount = product ? formatAmount(item.totalG, product) : `${item.totalG} g`
-
+  // Suma z całego tygodnia, w jednostce z przepisu. Pozycje bez gramatury
+  // (czosnek, przyprawy) pokazują „do smaku" zamiast wymyślonej liczby.
   return (
     <Checkbox
       checked={item.checked}
-      onChange={(checked) => shoppingRepo.toggleItem(listId, item.productId, checked)}
+      onChange={(checked) => shoppingRepo.toggleItem(listId, item.name, checked)}
       label={
         <span className="flex items-baseline justify-between gap-3">
-          <span>{product?.name ?? item.productId}</span>
-          <span className="shrink-0 text-sm text-[var(--color-text-dim)]">{amount}</span>
+          <span>{item.name}</span>
+          <span className="shrink-0 text-sm text-[var(--color-text-dim)]">
+            {formatIngredientAmount(item)}
+          </span>
         </span>
       }
     />

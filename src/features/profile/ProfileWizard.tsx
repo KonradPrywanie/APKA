@@ -16,7 +16,7 @@ import type {
   Weekday,
 } from '@/domain/types'
 import { nutritionTargets } from '@/domain/calc'
-import { derivedWeeklySessions } from '@/domain/training/sessionTarget'
+import { fixedLayoutApplies, plannedWeeklySessions } from '@/domain/training/schedule'
 import { BMI_CATEGORY_LABELS_PL } from '@/domain/calc/bmi'
 import { todayIso } from '@/domain/dates'
 import { profileRepo } from '@/db/repositories'
@@ -37,6 +37,7 @@ import {
   entriesOf,
   optionsFrom,
 } from '@/lib/labels'
+import { sessionsLabel } from '@/lib/format'
 import {
   Button,
   Callout,
@@ -433,11 +434,15 @@ function StepTraining({ draft, patch }: StepProps) {
           />
         </FieldGroup>
 
-        <Callout title={`Plan ułoży ${derivedWeeklySessions(draft.activityLevel, draft.experience)} sesje w tygodniu`}>
-          Liczba wynika z Twojego poziomu aktywności i doświadczenia — nie pytamy
-          o nią osobno, żeby nie mogła rozjechać się z resztą profilu. Przy dostępie
-          do biegania i basenu obie dyscypliny wchodzą w każdym tygodniu, a siłownia
-          dostaje najwyżej dwie sesje.
+        <Callout title={`Plan ułoży ${sessionsLabel(plannedWeeklySessions(draft))} w tygodniu`}>
+          {fixedLayoutApplies(draft)
+            ? 'Zaznaczone dni obejmują stały rozkład: poniedziałek bieganie, wtorek ' +
+              'i czwartek siłownia, sobota basen. Tak wygląda tydzień, dopóki te ' +
+              'cztery dni są dostępne, a sprzęt obejmuje siłownię, bieganie i basen.'
+            : 'Liczba wynika z Twojego poziomu aktywności i doświadczenia — nie pytamy ' +
+              'o nią osobno, żeby nie mogła rozjechać się z resztą profilu. Przy dostępie ' +
+              'do biegania i basenu obie dyscypliny wchodzą w każdym tygodniu, a siłownia ' +
+              'dostaje najwyżej dwie sesje.'}
         </Callout>
 
         <FieldGroup
@@ -611,7 +616,10 @@ function StepDiet({ draft, patch }: StepProps) {
           />
         </FieldGroup>
 
-        <FieldGroup label="Alergie i nietolerancje">
+        <FieldGroup
+          label="Alergie i nietolerancje"
+          hint="Alergeny wyliczamy z NAZW SKŁADNIKÓW przepisów — arkusz ich nie deklaruje. Traktuj to jako filtr wygody, nie gwarancję medyczną: przy poważnej alergii sprawdź skład przepisu."
+        >
           <ChipMulti<Allergen>
             values={draft.allergens}
             onChange={(allergens) => patch({ allergens })}

@@ -1,22 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import type {
-  Exercise,
-  MovementPattern,
   PlannedSet,
   Profile,
   SetLog,
   StrengthPayload,
   RunPayload,
   SwimPayload,
+  WorkoutExercise,
 } from '../types'
-import { EXERCISES } from '@/data/exercises'
-import { rngFromSeed } from '../rng'
+import { WORKOUTS, WORKOUT_A, WORKOUT_B, WORKOUT_EXERCISES_BY_ID } from '@/data/workouts'
+import { PRESET_PROFILE } from '@/data/presetProfile'
 import { isoWeekday } from '../dates'
 import { BLOCK_LENGTH_WEEKS, planLoads, weekLoad } from './mesocycle'
-import { availableExercises, isExerciseAvailable, selectForPatterns } from './exercises'
-import { isLegHeavyFocus, spreadIndices, weeklySchedule } from './schedule'
+import { fixedLayoutApplies, isLegHeavyFocus, spreadIndices, weeklySchedule } from './schedule'
 import { derivedWeeklySessions } from './sessionTarget'
-import { FOCUS_PATTERNS, SCHEMES, estimateMinutes, strengthSession } from './strength'
+import {
+  WARMUP_MINUTES,
+  exerciseFor,
+  plannedWorkoutExercise,
+  workoutSession,
+} from './workout'
 import { runSession, swimSession } from './cardio'
 import {
   DEFAULT_PLAN_WEEKS,
@@ -130,51 +133,6 @@ describe('weekLoad — bloki 3 + 1', () => {
   })
 })
 
-// ════════════════════════════════════════════════════════════════════
-//  Filtr ćwiczeń — kontuzje jako warunek konieczny
-// ════════════════════════════════════════════════════════════════════
-
-describe('filtr ćwiczeń', () => {
-  it('kontuzja kolana wyklucza wszystkie ćwiczenia z przeciwwskazaniem', () => {
-    const pool = availableExercises(
-      EXERCISES,
-      profile({ equipment: ['gym', 'dumbbells', 'home'], injuries: ['knee'] }),
-    )
-    for (const exercise of pool) {
-      expect(exercise.contraindications, exercise.id).not.toContain('knee')
-    }
-    expect(pool.map((e) => e.id)).not.toContain('back-squat')
-    expect(pool.map((e) => e.id)).not.toContain('split-squat')
-  })
-
-  it('filtruje po dostępnym sprzęcie', () => {
-    const homeOnly = availableExercises(EXERCISES, profile({ equipment: ['home'] }))
-    expect(homeOnly.map((e) => e.id)).toContain('pushup')
-    expect(homeOnly.map((e) => e.id)).not.toContain('bench-press')
-  })
-
-  it('nie proponuje początkującemu ćwiczeń dla zaawansowanych', () => {
-    const pool = availableExercises(
-      EXERCISES,
-      profile({ experience: 'beginner', equipment: ['gym', 'dumbbells', 'home'] }),
-    )
-    for (const exercise of pool) {
-      expect(exercise.minExperience, exercise.id).toBe('beginner')
-    }
-    expect(pool.map((e) => e.id)).not.toContain('back-squat')
-  })
-
-  it('zaawansowany widzi ćwiczenia wszystkich poziomów', () => {
-    const advanced = availableExercises(EXERCISES, profile({ experience: 'advanced', equipment: ['gym'] }))
-    const beginner = availableExercises(EXERCISES, profile({ experience: 'beginner', equipment: ['gym'] }))
-    expect(advanced.length).toBeGreaterThan(beginner.length)
-  })
-
-  it('brak sprzętu daje pustą listę', () => {
-    expect(isExerciseAvailable(EXERCISES[0] as Exercise, profile({ equipment: [] }))).toBe(false)
-  })
-})
-
 describe('derivedWeeklySessions', () => {
   it('daje 3–6 sesji dla każdej kombinacji', () => {
     for (const activity of ['sedentary', 'light', 'moderate', 'high', 'veryHigh'] as const) {
@@ -220,102 +178,6 @@ describe('derivedWeeklySessions', () => {
     for (let i = 0; i < 10; i++) {
       expect(derivedWeeklySessions('moderate', 'intermediate')).toBe(first)
     }
-  })
-})
-
-describe('spójność katalogu ćwiczeń', () => {
-  it('każda pozycja szablonu ma pokrycie w katalogu — także z filtrem mięśni', () => {
-    // Regresja 1: brakowało wzorca `isolation`, więc sesje push/pull wychodziły
-    // o jedno ćwiczenie krótsze, niż zakładał szablon — i nic tego nie zgłaszało.
-    // Regresja 2: `isolation` bez filtru mięśni wstawiał biceps do sesji push.
-    const pool = availableExercises(
-      EXERCISES,
-      profile({ experience: 'advanced', equipment: ['gym', 'dumbbells', 'home'] }),
-    )
-
-    for (const [focus, specs] of Object.entries(FOCUS_PATTERNS)) {
-      for (const spec of specs) {
-        const slot = typeof spec === 'string' ? { pattern: spec } : spec
-        const matching = pool.filter((e) => {
-          if (e.pattern !== slot.pattern) return false
-          if (!('muscles' in slot) || !slot.muscles) return true
-          const engaged = [...e.primary, ...(e.secondary ?? [])]
-          return slot.muscles.some((m) => engaged.includes(m))
-        })
-        expect(
-          matching.length,
-          `sesja ${focus}: brak ćwiczenia dla ${JSON.stringify(spec)}`,
-        ).toBeGreaterThan(0)
-      }
-    }
-  })
-
-  it('izolacja w sesji push nie angażuje bicepsa, a w pull nie angażuje tricepsa', () => {
-    const pool = availableExercises(
-      EXERCISES,
-      profile({ experience: 'advanced', equipment: ['gym', 'dumbbells', 'home'] }),
-    )
-
-    for (const seed of ['a', 'b', 'c', 'd', 'e']) {
-      const push = selectForPatterns(pool, FOCUS_PATTERNS.push, rngFromSeed(`push-${seed}`))
-      for (const exercise of push) {
-        if (exercise.pattern !== 'isolation') continue
-        expect(exercise.primary, exercise.id).not.toContain('biceps')
-      }
-
-      const pull = selectForPatterns(pool, FOCUS_PATTERNS.pull, rngFromSeed(`pull-${seed}`))
-      for (const exercise of pull) {
-        if (exercise.pattern !== 'isolation') continue
-        // Tylko triceps. Barki NIE są tu błędem: przyciąganie liny do twarzy
-        // angażuje tylną część barku i plecy — to ćwiczenie z dnia ciągnięcia.
-        expect(exercise.primary, exercise.id).not.toContain('triceps')
-      }
-    }
-  })
-
-  it('każdy szablon da się w pełni obsadzić przy pełnym sprzęcie i bez kontuzji', () => {
-    const pool = availableExercises(
-      EXERCISES,
-      profile({ experience: 'advanced', equipment: ['gym', 'dumbbells', 'home'] }),
-    )
-    for (const [focus, patterns] of Object.entries(FOCUS_PATTERNS)) {
-      const picked = selectForPatterns(pool, patterns, rngFromSeed(focus))
-      expect(picked.length, `sesja ${focus}`).toBe(patterns.length)
-    }
-  })
-
-  it('identyfikatory ćwiczeń są unikalne', () => {
-    const ids = EXERCISES.map((e) => e.id)
-    expect(new Set(ids).size).toBe(ids.length)
-  })
-})
-
-describe('selectForPatterns', () => {
-  const pool = availableExercises(EXERCISES, profile({ equipment: ['gym', 'dumbbells', 'home'] }))
-
-  it('dobiera po jednym ćwiczeniu na wzorzec', () => {
-    const patterns: MovementPattern[] = ['squat', 'hinge', 'horizontalPush', 'core']
-    const picked = selectForPatterns(pool, patterns, rngFromSeed('a'))
-    expect(picked).toHaveLength(4)
-    expect(picked.map((e) => e.pattern)).toEqual(patterns)
-  })
-
-  it('powtórzony wzorzec dostaje inne ćwiczenie', () => {
-    const picked = selectForPatterns(pool, ['squat', 'squat'], rngFromSeed('b'))
-    expect(picked).toHaveLength(2)
-    expect(picked[0]?.id).not.toBe(picked[1]?.id)
-  })
-
-  it('pomija wzorce bez dostępnego ćwiczenia', () => {
-    // Sam bieg nie daje żadnego ćwiczenia siłowego.
-    const empty = selectForPatterns([], ['squat', 'core'], rngFromSeed('c'))
-    expect(empty).toHaveLength(0)
-  })
-
-  it('jest deterministyczny dla tego samego ziarna', () => {
-    const a = selectForPatterns(pool, ['squat', 'hinge', 'core'], rngFromSeed('seed'))
-    const b = selectForPatterns(pool, ['squat', 'hinge', 'core'], rngFromSeed('seed'))
-    expect(a.map((e) => e.id)).toEqual(b.map((e) => e.id))
   })
 })
 
@@ -522,29 +384,26 @@ describe('weeklySchedule', () => {
     }
   })
 
-  it('nacisk na dolną część daje sesję biodrowo-pośladkową także przy dwóch sesjach', () => {
-    // Przy limicie dwóch sesji siłowych nacisk objawia się tym, że dzień dolny
-    // JEST dniem biodrowo-pośladkowym — nie odebraniem sesji górnej.
-    const schedule = scheduleFor({
-      emphasis: 'lowerBody',
-      availableDays: [1, 2, 4, 5],
-      equipment: ['gym', 'dumbbells', 'home', 'running', 'pool'],
-    })
-    const focuses = schedule.filter((d) => d.type === 'strength').map((d) => d.focus)
-    expect(focuses).toHaveLength(2)
-    expect(focuses).toContain('glutes')
-    expect(focuses).toContain('upper')
-  })
+  /**
+   * ŚWIADOMA UTRATA ZDOLNOŚCI: `emphasis` nie zmienia już rozkładu tygodnia.
+   *
+   * Wcześniej pole sterowało podziałem sesji (dzień dolny, górny, pośladkowy),
+   * bo aplikacja komponowała sesje z katalogu. Teraz dni siłowe dostają Trening
+   * A i B z arkusza — a te są FBW, czyli obejmują całe ciało. Nacisk na taśmę
+   * tylną jest w nich wpisany przez trenera (Hip Thrust, RDL, zakroki), tylko
+   * nie przez pole w profilu.
+   */
+  it('KRYTYCZNE: dni siłowe to FBW — nacisk z profilu nie zmienia sesji', () => {
+    const days = { availableDays: [1, 2, 4, 5] as Profile['availableDays'] }
+    const equipment: Profile['equipment'] = ['gym', 'dumbbells', 'home', 'running', 'pool']
 
-  it('nacisk na górną część nie daje sesji pośladkowej', () => {
-    const schedule = scheduleFor({
-      emphasis: 'upperBody',
-      availableDays: [1, 2, 4, 5],
-      equipment: ['gym', 'dumbbells', 'home', 'running', 'pool'],
-    })
-    const focuses = schedule.filter((d) => d.type === 'strength').map((d) => d.focus)
-    expect(focuses).toContain('upper')
-    expect(focuses).not.toContain('glutes')
+    for (const emphasis of ['balanced', 'lowerBody', 'upperBody'] as const) {
+      const schedule = scheduleFor({ emphasis, equipment, ...days })
+      const strength = schedule.filter((d) => d.type === 'strength')
+      expect(strength.map((d) => d.focus), emphasis).toEqual(['full', 'full'])
+      // Pierwszy dzień siłowy to Trening A, drugi B — zawsze w tej kolejności.
+      expect(strength.map((d) => d.workoutId), emphasis).toEqual(['A', 'B'])
+    }
   })
 
   it('ograniczenie dna miednicy wyklucza interwały biegowe', () => {
@@ -680,77 +539,241 @@ describe('weeklySchedule', () => {
 })
 
 // ════════════════════════════════════════════════════════════════════
-//  Sesje siłowe
+//  Stały rozkład tygodnia
 // ════════════════════════════════════════════════════════════════════
 
-describe('strengthSession', () => {
-  const pool = availableExercises(EXERCISES, profile({ equipment: ['gym', 'dumbbells', 'home'] }))
-  const picked = selectForPatterns(pool, ['squat', 'hinge', 'horizontalPush', 'core'], rngFromSeed('s'))
+describe('FIXED_WEEK_LAYOUT — dni wskazane przez użytkowniczkę', () => {
+  /** Profil, który układ unosi: siłownia + bieganie + basen, wszystkie dni układu. */
+  function full(patch: Partial<Profile> = {}): Profile {
+    return profile({
+      equipment: ['gym', 'running', 'pool'],
+      availableDays: [1, 2, 3, 4, 5, 6, 7],
+      ...patch,
+    })
+  }
 
-  it('liczba serii idzie za objętością tygodnia', () => {
-    const light = strengthSession('full', picked, weekLoad(0, 12, 'maintain'), 'intermediate', 90)
-    const heavy = strengthSession('full', picked, weekLoad(2, 12, 'maintain'), 'intermediate', 90)
-    const deload = strengthSession('full', picked, weekLoad(3, 12, 'maintain'), 'intermediate', 90)
+  it('KRYTYCZNE: poniedziałek bieg, wtorek i czwartek siłownia, sobota basen', () => {
+    const schedule = weeklySchedule(full())
+    const byDay = new Map(schedule.map((day) => [day.dayOfWeek, day]))
 
-    expect(heavy.exercises[0]?.sets.length).toBeGreaterThanOrEqual(
-      light.exercises[0]?.sets.length as number,
+    expect(byDay.get(1)?.type).toBe('run')
+    expect(byDay.get(2)?.type).toBe('strength')
+    expect(byDay.get(4)?.type).toBe('strength')
+    expect(byDay.get(6)?.type).toBe('swim')
+    // Pozostałe dni są wolne — także wtedy, gdy profil ma zaznaczony cały tydzień.
+    for (const day of [3, 5, 7] as const) {
+      expect(byDay.get(day)?.type, `dzień ${day}`).toBe('rest')
+    }
+  })
+
+  it('liczba sesji NIE zależy już od aktywności i doświadczenia', () => {
+    for (const activityLevel of ['sedentary', 'moderate', 'veryHigh'] as const) {
+      for (const experience of ['beginner', 'intermediate', 'advanced'] as const) {
+        const schedule = weeklySchedule(full({ activityLevel, experience }))
+        expect(
+          schedule.filter((day) => day.type !== 'rest'),
+          `${activityLevel}/${experience}`,
+        ).toHaveLength(4)
+      }
+    }
+  })
+
+  it('preset profilu daje dokładnie ten rozkład', () => {
+    const schedule = weeklySchedule(
+      profile({
+        equipment: [...PRESET_PROFILE.equipment],
+        availableDays: [...PRESET_PROFILE.availableDays],
+        emphasis: PRESET_PROFILE.emphasis,
+        experience: PRESET_PROFILE.experience,
+        activityLevel: PRESET_PROFILE.activityLevel,
+        goal: PRESET_PROFILE.goal,
+      }),
     )
-    expect(deload.exercises[0]?.sets.length).toBeLessThan(heavy.exercises[0]?.sets.length as number)
+    expect(schedule.filter((day) => day.type === 'strength').map((d) => d.dayOfWeek)).toEqual([2, 4])
+    expect(schedule.filter((day) => day.type === 'run').map((d) => d.dayOfWeek)).toEqual([1])
+    expect(schedule.filter((day) => day.type === 'swim').map((d) => d.dayOfWeek)).toEqual([6])
   })
 
-  it('RPE rośnie z intensywnością i spada na deloadzie', () => {
-    const week0 = strengthSession('full', picked, weekLoad(0, 12, 'maintain'), 'intermediate', 90)
-    const week10 = strengthSession('full', picked, weekLoad(10, 12, 'maintain'), 'intermediate', 90)
-    const deload = strengthSession('full', picked, weekLoad(3, 12, 'maintain'), 'intermediate', 90)
-
-    const rpe = (s: StrengthPayload) => s.exercises[0]?.sets[0]?.targetRpe as number
-    expect(rpe(week10)).toBeGreaterThan(rpe(week0))
-    expect(rpe(deload)).toBeLessThan(rpe(week0))
+  it('wtorek to Trening A, czwartek Trening B', () => {
+    const schedule = weeklySchedule(full())
+    const strength = schedule.filter((day) => day.type === 'strength')
+    expect(strength.map((day) => day.dayOfWeek)).toEqual([2, 4])
+    expect(strength.map((day) => day.workoutId)).toEqual(['A', 'B'])
+    expect(strength.map((day) => day.focus)).toEqual(['full', 'full'])
   })
 
-  it('RPE nigdy nie przekracza 9,5', () => {
-    for (let week = 0; week < 24; week++) {
-      const session = strengthSession('full', picked, weekLoad(week, 24, 'maintain'), 'advanced', 120)
-      for (const exercise of session.exercises) {
-        for (const set of exercise.sets) {
-          expect(set.targetRpe).toBeLessThanOrEqual(9.5)
+  it('reguły kolizji nadal obowiązują: nie ma trzech wymagających dni z rzędu', () => {
+    for (const experience of ['beginner', 'intermediate', 'advanced'] as const) {
+      for (const goal of ['cut', 'conditioning'] as const) {
+        const schedule = weeklySchedule(full({ experience, goal }))
+        for (let i = 0; i < 7; i++) {
+          const a = schedule[i]
+          const b = schedule[(i + 1) % 7]
+          const c = schedule[(i + 2) % 7]
+          expect(a?.hard && b?.hard && c?.hard, `${experience}/${goal} od dnia ${a?.dayOfWeek}`)
+            .toBeFalsy()
         }
       }
     }
   })
 
-  it('dociska sesję do budżetu czasowego', () => {
-    const short = strengthSession('full', picked, weekLoad(2, 12, 'maintain'), 'advanced', 30)
-    const long = strengthSession('full', picked, weekLoad(2, 12, 'maintain'), 'advanced', 120)
-    expect(short.estimatedMinutes).toBeLessThan(long.estimatedMinutes)
-    expect(short.exercises.length).toBeLessThanOrEqual(long.exercises.length)
+  it('nie obowiązuje, gdy któregoś dnia układu nie ma wśród dostępnych', () => {
+    // Bez soboty rozkład wraca do wyliczania z profilu.
+    expect(fixedLayoutApplies(full({ availableDays: [1, 2, 3, 4, 5] }))).toBe(false)
+    const schedule = weeklySchedule(full({ availableDays: [1, 2, 3, 4, 5] }))
+    expect(schedule.find((day) => day.dayOfWeek === 6)?.type).toBe('rest')
   })
 
-  it('nigdy nie schodzi poniżej trzech ćwiczeń ani dwóch serii', () => {
-    const minimal = strengthSession('full', picked, weekLoad(0, 12, 'maintain'), 'advanced', 10)
-    expect(minimal.exercises.length).toBeGreaterThanOrEqual(3)
-    for (const exercise of minimal.exercises) {
-      expect(exercise.sets.length).toBeGreaterThanOrEqual(2)
+  it('nie obowiązuje bez sprzętu na którąś dyscyplinę układu', () => {
+    expect(fixedLayoutApplies(full({ equipment: ['gym', 'running'] }))).toBe(false)
+    expect(fixedLayoutApplies(full({ equipment: ['gym', 'pool'] }))).toBe(false)
+    expect(fixedLayoutApplies(full({ equipment: ['running', 'pool'] }))).toBe(false)
+    expect(fixedLayoutApplies(full({ equipment: ['dumbbells', 'running', 'pool'] }))).toBe(true)
+  })
+
+  it('da się wyłączyć wprost — algorytm z dostępnych dni żyje dalej', () => {
+    const derived = weeklySchedule(
+      full({ activityLevel: 'sedentary', experience: 'beginner' }),
+      null,
+    )
+    // Trzy sesje rozstawione równomiernie po całym tygodniu, jak przed zmianą.
+    expect(derived.filter((day) => day.type !== 'rest').map((day) => day.dayOfWeek)).toEqual([
+      1, 4, 7,
+    ])
+  })
+
+  it('plan bierze dni z układu i nie ostrzega o liczbie sesji', () => {
+    const result = generatePlan({
+      profile: full({ activityLevel: 'veryHigh', experience: 'advanced' }),
+      startDate: '2026-08-01',
+      workouts: WORKOUTS,
+      weeks: 2,
+    })
+
+    const weekdays = new Set(result.sessions.filter((s) => s.type !== 'rest').map((s) => s.dayOfWeek))
+    expect([...weekdays].sort()).toEqual([1, 2, 4, 6])
+    // „Zaplanowano 4 z 6 sesji" byłoby tu nieprawdą o planie, nie ostrzeżeniem.
+    for (const warning of result.warnings) {
+      expect(warning).not.toContain('sesji w tygodniu')
+    }
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Sesje siłowe z arkusza
+// ════════════════════════════════════════════════════════════════════
+
+describe('workoutSession', () => {
+  it('wstawia WSZYSTKIE ćwiczenia treningu, w kolejności z arkusza', () => {
+    const payload = workoutSession({ workout: WORKOUT_A, load: weekLoad(0, 2, 'cut') })
+    expect(payload.workoutId).toBe('A')
+    expect(payload.focus).toBe('full')
+    expect(payload.exercises.map((e) => e.exerciseId)).toEqual(
+      WORKOUT_A.slots.map((slot) => slot.main.id),
+    )
+  })
+
+  it('serie, powtórzenia i przerwy są z arkusza, nie z szablonu aplikacji', () => {
+    const payload = workoutSession({ workout: WORKOUT_A, load: weekLoad(0, 2, 'cut') })
+    for (const [index, planned] of payload.exercises.entries()) {
+      const source = WORKOUT_A.slots[index]?.main as WorkoutExercise
+      expect(planned.sets, source.id).toHaveLength(source.sets)
+      expect(planned.sets[0]?.reps, source.id).toBe(source.reps)
+      expect(planned.restSec, source.id).toBe(source.restSec)
+      expect(planned.sets[0]?.weightKg, source.id).toBe(source.startWeightKg)
     }
   })
 
-  it('ciężar zostaje nieznany — wypełni go progresja z logów', () => {
-    const session = strengthSession('full', picked, weekLoad(0, 12, 'maintain'), 'intermediate', 90)
-    for (const exercise of session.exercises) {
-      for (const set of exercise.sets) {
-        expect(set.weightKg).toBeNull()
+  it('KRYTYCZNE: deload zdejmuje jedną serię i 10% ciężaru', () => {
+    // To jedyne, co aplikacja zmienia w zapisie trenera — i tylko w tygodniu
+    // deloadu, bo taki jest jego sens.
+    const normal = workoutSession({ workout: WORKOUT_A, load: weekLoad(0, 4, 'cut') })
+    const deload = workoutSession({ workout: WORKOUT_A, load: weekLoad(3, 4, 'cut') })
+
+    expect(weekLoad(3, 4, 'cut').phase).toBe('deload')
+    for (const [index, exercise] of deload.exercises.entries()) {
+      const before = normal.exercises[index] as (typeof deload.exercises)[number]
+      expect(exercise.sets.length, exercise.exerciseId).toBe(
+        Math.max(2, before.sets.length - 1),
+      )
+      const weightBefore = before.sets[0]?.weightKg
+      const weightAfter = exercise.sets[0]?.weightKg
+      if (weightBefore !== null && weightBefore !== undefined) {
+        // Nie ostra nierówność: przy 5 kg dziesięć procent to 0,5 kg, a krok
+        // obciążenia wynosi 2,5 kg — zaokrąglenie zostawia tę samą liczbę.
+        expect(weightAfter as number, exercise.exerciseId).toBeLessThanOrEqual(weightBefore)
+      } else {
+        expect(weightAfter, exercise.exerciseId).toBeNull()
       }
     }
+
+    // Przynajmniej najcięższe ćwiczenie musi faktycznie zejść w dół.
+    const heaviest = normal.exercises.findIndex((e) => (e.sets[0]?.weightKg ?? 0) >= 20)
+    expect(heaviest).toBeGreaterThanOrEqual(0)
+    expect(deload.exercises[heaviest]?.sets[0]?.weightKg as number).toBeLessThan(
+      normal.exercises[heaviest]?.sets[0]?.weightKg as number,
+    )
   })
 
-  it('powtórzenia i przerwy zgadzają się ze schematem poziomu', () => {
-    const session = strengthSession('full', picked, weekLoad(0, 12, 'maintain'), 'beginner', 120)
-    expect(session.exercises[0]?.sets[0]?.reps).toBe(SCHEMES.beginner.reps)
-    expect(session.exercises[0]?.restSec).toBe(SCHEMES.beginner.restSec)
+  it('powtórzeń i tempa deload NIE rusza', () => {
+    const deload = workoutSession({ workout: WORKOUT_B, load: weekLoad(3, 4, 'cut') })
+    for (const [index, exercise] of deload.exercises.entries()) {
+      const source = WORKOUT_B.slots[index]?.main as WorkoutExercise
+      expect(exercise.sets[0]?.reps, source.id).toBe(source.reps)
+    }
   })
 
-  it('estimateMinutes uwzględnia rozgrzewkę', () => {
-    expect(estimateMinutes([])).toBeGreaterThan(0)
+  it('ciężar z logu wygrywa z ciężarem startowym z arkusza', () => {
+    const first = WORKOUT_A.slots[0]?.main as WorkoutExercise
+    const payload = workoutSession({
+      workout: WORKOUT_A,
+      load: weekLoad(0, 2, 'cut'),
+      knownLoads: new Map([[first.id, 45]]),
+    })
+    expect(payload.exercises[0]?.sets[0]?.weightKg).toBe(45)
+  })
+
+  it('ćwiczenie bez ciężaru w arkuszu zostaje bez ciężaru', () => {
+    // Masa własnego ciała i „Gryf + …" — plan nie ma tu czego wpisać, a wpisanie
+    // zera albo zgadniętej liczby byłoby daniem użytkowniczce fałszywej wartości.
+    const bodyweight = [...WORKOUT_EXERCISES_BY_ID.values()].filter(
+      (e) => e.startWeightKg === null,
+    )
+    expect(bodyweight.length).toBeGreaterThan(0)
+    for (const exercise of bodyweight) {
+      const planned = plannedWorkoutExercise(exercise)
+      expect(planned.sets.every((s) => s.weightKg === null), exercise.id).toBe(true)
+    }
+  })
+
+  it('alternatywa wchodzi z WŁASNYMI parametrami', () => {
+    const slot = WORKOUT_A.slots[0] as (typeof WORKOUT_A.slots)[number]
+    const alternative = slot.alternatives[0] as WorkoutExercise
+    const planned = plannedWorkoutExercise(alternative)
+
+    expect(planned.exerciseId).toBe(alternative.id)
+    expect(planned.sets).toHaveLength(alternative.sets)
+    expect(planned.sets[0]?.reps).toBe(alternative.reps)
+    expect(planned.sets[0]?.weightKg).toBe(alternative.startWeightKg)
+    // Nie odziedziczyła ciężaru ćwiczenia głównego — Glute Bridge nie robi się
+    // na 30 kg, bo tyle wychodziło na Hip Thruście.
+    expect(planned.sets[0]?.weightKg).not.toBe(slot.main.startWeightKg)
+  })
+
+  it('exerciseFor wybiera wariant, a bez wyboru ćwiczenie główne', () => {
+    const slot = WORKOUT_B.slots[1] as (typeof WORKOUT_B.slots)[number]
+    expect(exerciseFor(slot).id).toBe(slot.main.id)
+    expect(exerciseFor(slot, slot.alternatives[1]?.id).id).toBe(slot.alternatives[1]?.id)
+    // Nieznany identyfikator nie wywala sesji — wraca ćwiczenie główne.
+    expect(exerciseFor(slot, 'nie-ma-takiego').id).toBe(slot.main.id)
+  })
+
+  it('szacowany czas obejmuje rozgrzewkę i mieści się w godzinie z sensem', () => {
+    for (const workout of [WORKOUT_A, WORKOUT_B]) {
+      const payload = workoutSession({ workout, load: weekLoad(0, 2, 'cut') })
+      expect(payload.estimatedMinutes, workout.id).toBeGreaterThan(WARMUP_MINUTES)
+      expect(payload.estimatedMinutes, workout.id).toBeLessThan(120)
+    }
   })
 })
 
@@ -963,7 +986,7 @@ describe('generatePlan', () => {
     return generatePlan({
       profile: profile({ equipment: ['gym', 'dumbbells', 'home', 'running'], ...patch }),
       startDate: START,
-      exercises: EXERCISES,
+      workouts: WORKOUTS,
       ...(weeks === undefined ? {} : { weeks }),
       seed: 'plan-test',
     })
@@ -1000,7 +1023,7 @@ describe('generatePlan', () => {
     const partial = generatePlan({
       profile: profile({ equipment: ['gym', 'running'], availableDays: [1, 3, 5] }),
       startDate: '2026-08-05',
-      exercises: EXERCISES,
+      workouts: WORKOUTS,
       seed: 'partial',
     })
     expect(partial.sessions.every((s) => s.date >= '2026-08-05')).toBe(true)
@@ -1016,77 +1039,51 @@ describe('generatePlan', () => {
     expect(phases.has('deload')).toBe(true)
   })
 
-  it('KRYTYCZNE: ograniczenie dna miednicy wyklucza ćwiczenia z parciem tłoczni', () => {
-    const result = plan({
-      injuries: ['pelvicFloor'],
-      equipment: ['gym', 'dumbbells', 'home'],
-      emphasis: 'lowerBody',
-      availableDays: [1, 2, 4, 5],
+  /**
+   * ŚWIADOMA UTRATA ZDOLNOŚCI: plan nie filtruje ćwiczeń po kontuzjach.
+   *
+   * Poprzednia wersja dobierała ćwiczenia z katalogu i wykluczała te
+   * z przeciwwskazaniem do zgłoszonej kontuzji (kolano, dno miednicy…).
+   * Trening A i B są napisane przez trenera dla konkretnej osoby — z uwagami
+   * fizjoterapeutycznymi przy każdym ćwiczeniu — więc aplikacja nie ma czego
+   * ani prawa z nich wycinać. Zgłoszone kontuzje wpływają nadal na CARDIO
+   * (przy `pelvicFloor` nie ma interwałów biegowych).
+   *
+   * Test pilnuje, żeby nikt nie założył filtrowania, którego nie ma: profil
+   * z kontuzjami dostaje ten sam trening co profil bez nich.
+   */
+  it('KRYTYCZNE: kontuzje nie zmieniają treningu z arkusza — zmieniają cardio', () => {
+    const healthy = plan({ equipment: ['gym', 'running'], availableDays: [1, 2, 4, 6] })
+    const injured = plan({
+      injuries: ['knee', 'pelvicFloor'],
+      equipment: ['gym', 'running'],
+      availableDays: [1, 2, 4, 6],
     })
 
-    const usedIds = new Set<string>()
-    for (const session of result.sessions) {
-      if (session.payload.kind !== 'strength') continue
-      for (const exercise of session.payload.exercises) usedIds.add(exercise.exerciseId)
-    }
-    expect(usedIds.size).toBeGreaterThan(0)
+    const strengthIds = (result: typeof healthy) =>
+      result.sessions
+        .filter((s) => s.payload.kind === 'strength')
+        .flatMap((s) => (s.payload as StrengthPayload).exercises.map((e) => e.exerciseId))
 
-    for (const id of usedIds) {
-      const exercise = EXERCISES.find((e) => e.id === id)
-      expect(exercise?.contraindications, id).not.toContain('pelvicFloor')
-    }
-    // Mimo wykluczeń sesja biodrowo-pośladkowa nadal ma z czego się złożyć.
-    expect(usedIds.has('hip-thrust') || usedIds.has('glute-bridge')).toBe(true)
-  })
+    expect(strengthIds(injured)).toEqual(strengthIds(healthy))
+    expect(strengthIds(injured).length).toBeGreaterThan(0)
 
-  it('sesja biodrowo-pośladkowa ma pełny zestaw wzorców', () => {
-    const result = plan({
-      emphasis: 'lowerBody',
-      equipment: ['gym', 'dumbbells', 'home'],
-      availableDays: [1, 2, 4, 5],
-    })
-    const glutesSession = result.sessions.find(
-      (s) => s.payload.kind === 'strength' && (s.payload as StrengthPayload).focus === 'glutes',
-    )
-    expect(glutesSession).toBeDefined()
-    const payload = glutesSession?.payload as StrengthPayload
-    expect(payload.exercises.length).toBeGreaterThanOrEqual(4)
-    // Musi zawierać izolację pośladków, nie tylko duże ruchy.
-    const hasGluteIsolation = payload.exercises.some((e) => {
-      const meta = EXERCISES.find((x) => x.id === e.exerciseId)
-      return meta?.pattern === 'isolation' && meta.primary.includes('glutes')
-    })
-    expect(hasGluteIsolation).toBe(true)
-  })
-
-  it('KRYTYCZNE: nie używa ćwiczenia z przeciwwskazaniem do zgłoszonej kontuzji', () => {
-    const injuries = ['knee', 'lowerBack'] as const
-    const result = plan({ injuries: [...injuries], equipment: ['gym', 'dumbbells', 'home'] })
-
-    const usedIds = new Set<string>()
-    for (const session of result.sessions) {
-      if (session.payload.kind !== 'strength') continue
-      for (const exercise of session.payload.exercises) usedIds.add(exercise.exerciseId)
-    }
-    expect(usedIds.size).toBeGreaterThan(0)
-
-    for (const id of usedIds) {
-      const exercise = EXERCISES.find((e) => e.id === id)
-      expect(exercise, id).toBeDefined()
-      for (const injury of injuries) {
-        expect(exercise?.contraindications, `${id} vs ${injury}`).not.toContain(injury)
-      }
+    // Cardio nadal reaguje: przy ograniczeniu dna miednicy nie ma interwałów.
+    const runs = injured.sessions.filter((s) => s.payload.kind === 'run')
+    expect(runs.length).toBeGreaterThan(0)
+    for (const run of runs) {
+      expect((run.payload as RunPayload).intervals).toBeNull()
     }
   })
 
-  it('ostrzega, gdy sprzęt i kontuzje nie pokrywają wzorców ruchowych', () => {
-    // Sam dom plus kontuzje nadgarstka, barku, kolana i stawu skokowego
-    // kasują wszystkie warianty pchania, ciągnięcia poziomego i przysiadu.
-    const result = plan({
-      injuries: ['wrist', 'shoulder', 'knee', 'ankle'],
-      equipment: ['home'],
-    })
-    expect(result.warnings.length).toBeGreaterThan(0)
+  it('sesja siłowa to komplet ćwiczeń z arkusza, nie docięty do budżetu czasu', () => {
+    // Docinanie do `sessionMinutes` zniknęło razem z generatorem: wycinanie
+    // ćwiczeń, które trener wpisał świadomie, byłoby cichą zmianą planu.
+    const result = plan({ sessionMinutes: 30, equipment: ['gym'], availableDays: [1, 2, 4, 6] })
+    const strength = result.sessions.find((s) => s.payload.kind === 'strength')
+    expect((strength?.payload as StrengthPayload).exercises).toHaveLength(5)
+    // Zamiast ciąć — ostrzega, że sesja nie mieści się w budżecie.
+    expect(result.warnings.join(' ')).toMatch(/minut, a w profilu masz 30 min/)
   })
 
   it('ostrzega, gdy reguła odstępów odebrała zaplanowaną sesję', () => {
@@ -1131,7 +1128,7 @@ describe('generatePlan', () => {
     const result = generatePlan({
       profile: profile({ equipment: ['running'], availableDays: [1, 3, 5] }),
       startDate: START,
-      exercises: EXERCISES,
+      workouts: WORKOUTS,
       seed: 'no-gear',
     })
     expect(result.sessions.some((s) => s.type === 'strength')).toBe(false)
@@ -1165,7 +1162,7 @@ describe('generatePlan', () => {
         equipment: ['gym', 'running'],
       }),
       startDate: START,
-      exercises: EXERCISES,
+      workouts: WORKOUTS,
       seed: 'event',
     })
     expect(result.weeks).toBe(10)
@@ -1179,7 +1176,7 @@ describe('generatePlan', () => {
     const result = generatePlan({
       profile: profile({ goal: 'event', eventDate: '2026-01-01', equipment: ['gym'] }),
       startDate: START,
-      exercises: EXERCISES,
+      workouts: WORKOUTS,
       seed: 'past-event',
     })
     expect(result.weeks).toBe(DEFAULT_PLAN_WEEKS)

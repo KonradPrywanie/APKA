@@ -1,11 +1,4 @@
-import type {
-  Experience,
-  Profile,
-  SessionFocus,
-  SessionType,
-  TrainingEmphasis,
-  Weekday,
-} from '../types'
+import type { Experience, Profile, SessionFocus, SessionType, Weekday, Workout } from '../types'
 import { derivedWeeklySessions } from './sessionTarget'
 
 export type RunVariant = 'easy' | 'intervals'
@@ -27,10 +20,55 @@ export interface ScheduledDay {
   dayOfWeek: Weekday
   type: SessionType
   focus?: SessionFocus
+  /** Który trening z arkusza (A/B) wypada w tym dniu. Tylko dla `strength`. */
+  workoutId?: Workout['id']
   runVariant?: RunVariant
   /** Dzień wymagający — wejście do reguły „maksymalnie dwa z rzędu". */
   hard: boolean
 }
+
+/**
+ * Kolejność treningów w tygodniu: pierwszy dzień siłowy to A, drugi B.
+ *
+ * Arkusz zakłada dwa treningi FBW z minimum 48 h przerwy — dokładnie tak, jak
+ * stoją w stałym układzie (wtorek i czwartek). Przy trzech dniach siłowych
+ * rotacja wraca do A, bo trzeciego treningu w arkuszu nie ma i aplikacja nie
+ * będzie go wymyślać.
+ */
+const WORKOUT_ROTATION: readonly Workout['id'][] = ['A', 'B']
+
+/** Jeden dzień stałego rozkładu. Dni poza układem są dniami odpoczynku. */
+export interface WeekLayoutDay {
+  dayOfWeek: Weekday
+  type: Extract<SessionType, 'strength' | 'run' | 'swim'>
+}
+
+export type WeekLayout = readonly WeekLayoutDay[]
+
+/**
+ * STAŁY ROZKŁAD TYGODNIA — dni wskazane przez użytkowniczkę, nie wynik algorytmu.
+ *
+ * Poniedziałek bieganie, wtorek i czwartek siłownia, sobota basen.
+ *
+ * Dlaczego jako DOMYŚLNY PARAMETR, a nie pole w profilu: to samo rozróżnienie,
+ * co przy `BANNED_INGREDIENT_TERMS` w katalogu diety. Pola profilu dotyczą
+ * tylko nowo zakładanych profili, a ta reguła ma obowiązywać od zaraz — także
+ * dla profilu zapisanego już w przeglądarce, którego nikt nie będzie edytował.
+ * Domena zostaje przy tym generyczna: `weeklySchedule` przyjmuje układ jako
+ * argument, więc algorytm wyliczany z dostępnych dni żyje dalej (i jest
+ * testowany) — wystarczy podać `null`.
+ *
+ * Układ obowiązuje tylko wtedy, gdy profil go UNIESIE: dni muszą być wśród
+ * dostępnych, a każda dyscyplina musi mieć sprzęt (patrz `fixedLayoutApplies`).
+ * Inaczej rozkład wraca do wyliczania z profilu — bo plan z basenem dla kogoś,
+ * kto nie ma basenu, byłby planem do wyrzucenia.
+ */
+export const FIXED_WEEK_LAYOUT: WeekLayout = [
+  { dayOfWeek: 1, type: 'run' },
+  { dayOfWeek: 2, type: 'strength' },
+  { dayOfWeek: 4, type: 'strength' },
+  { dayOfWeek: 6, type: 'swim' },
+]
 
 const ALL_WEEKDAYS: readonly Weekday[] = [1, 2, 3, 4, 5, 6, 7]
 
@@ -46,6 +84,14 @@ const MAX_STRENGTH_DAYS: Record<Experience, number> = {
 
 /**
  * Rozkład tygodnia na typy sesji.
+ *
+ * Dwa źródła rozkładu, w tej kolejności:
+ *  1. **stały układ** (`FIXED_WEEK_LAYOUT`) — dni podane wprost, gdy profil
+ *     je uniesie. Tego chce użytkowniczka: poniedziałek bieg, wtorek i czwartek
+ *     siłownia, sobota basen.
+ *  2. **wyliczenie z profilu** — dostępne dni, aktywność, doświadczenie.
+ *     Ścieżka dla każdego innego profilu; `weeklySchedule(profile, null)`
+ *     wymusza ją wprost.
  *
  * Reguły kolizji, których naiwny generator nie ma i dlatego produkuje plany
  * niewykonalne w praktyce:
@@ -65,23 +111,138 @@ const MAX_STRENGTH_DAYS: Record<Experience, number> = {
  * a przy regeneracji planu przetasowałby cały tydzień bez powodu.
  * Losowość dotyczy wyłącznie doboru ćwiczeń — patrz `selectForPatterns`.
  */
-export function weeklySchedule(profile: Profile): ScheduledDay[] {
+export function weeklySchedule(
+  profile: Profile,
+  layout: WeekLayout | null = FIXED_WEEK_LAYOUT,
+): ScheduledDay[] {
+  const days =
+    layout && fixedLayoutApplies(profile, layout)
+      ? daysFromLayout(profile, layout)
+      : derivedDays(profile)
+
+  const schedule = ALL_WEEKDAYS.map(
+    (dayOfWeek) => days.get(dayOfWeek) ?? { dayOfWeek, type: 'rest' as SessionType, hard: false },
+  )
+
+  // Reguły kolizji obowiązują OBA źródła rozkładu. Stały układ ich dziś nie
+  // narusza, ale niezmiennik ma trzymać niezależnie od tego, skąd wziął się
+  // rozkład — inaczej zmiana jednego dnia w układzie mogłaby go po cichu złamać.
+  applyLegRunConflict(schedule)
+  applyHardStreakLimit(schedule)
+  return schedule
+}
+
+/**
+ * Minimum, jakie trzeba wiedzieć o profilu, żeby rozstrzygnąć układ tygodnia.
+ *
+ * Wąski typ, bo pytają o to także ekrany trzymające PROJEKT profilu (kreator,
+ * edycja, ekran startowy z presetem) — a te nie mają jeszcze pełnego rekordu
+ * z bazy. Bez tego każdy z nich musiałby podrabiać `Profile`.
+ */
+export type WeekLayoutProbe = Pick<Profile, 'availableDays' | 'equipment'>
+
+/** Czy stały układ tygodnia da się zrealizować przy tym profilu. */
+export function fixedLayoutApplies(
+  profile: WeekLayoutProbe,
+  layout: WeekLayout | null = FIXED_WEEK_LAYOUT,
+): boolean {
+  if (!layout || layout.length === 0) return false
+
+  const available = new Set(profile.availableDays)
+  if (!layout.every((day) => available.has(day.dayOfWeek))) return false
+
+  const canStrength = profile.equipment.some((e) => e === 'gym' || e === 'dumbbells' || e === 'home')
+  return layout.every((day) => {
+    if (day.type === 'strength') return canStrength
+    if (day.type === 'run') return profile.equipment.includes('running')
+    return profile.equipment.includes('pool')
+  })
+}
+
+/**
+ * Rozkład ze stałego układu.
+ *
+ * Z profilu bierzemy tylko to, co układu nie dotyczy: podział sesji siłowych
+ * (ukierunkowanie i doświadczenie) oraz wariant biegu. Liczba sesji NIE wynika
+ * już z `derivedWeeklySessions` — dni są podane wprost i to one wygrywają.
+ */
+function daysFromLayout(profile: Profile, layout: WeekLayout): Map<Weekday, ScheduledDay> {
+  const ordered = [...layout].sort((a, b) => a.dayOfWeek - b.dayOfWeek)
+
+  const days = new Map<Weekday, ScheduledDay>()
+  let strengthCursor = 0
+  let cardioCursor = 0
+
+  for (const { dayOfWeek, type } of ordered) {
+    if (type === 'strength') {
+      // Dni siłowe biorą kolejno Trening A i Trening B z arkusza. FBW obejmuje
+      // całe ciało, więc `focus` jest zawsze `full` — a to znaczy „dzień nóg",
+      // czyli reguła „mocny bieg nie po dniu nóg" nadal obowiązuje.
+      days.set(dayOfWeek, {
+        dayOfWeek,
+        type: 'strength',
+        focus: 'full',
+        workoutId: WORKOUT_ROTATION[strengthCursor % WORKOUT_ROTATION.length] as 'A' | 'B',
+        hard: true,
+      })
+      strengthCursor++
+      continue
+    }
+
+    cardioCursor++
+    if (type === 'swim') {
+      days.set(dayOfWeek, { dayOfWeek, type: 'swim', hard: false })
+      continue
+    }
+
+    const variant = runVariantFor(profile, cardioCursor)
+    days.set(dayOfWeek, { dayOfWeek, type: 'run', runVariant: variant, hard: variant === 'intervals' })
+  }
+
+  return days
+}
+
+/**
+ * Ile dni tygodnia poświęcamy na trening, gdy dni NIE są podane wprost.
+ *
+ * Liczba wynika z poziomu aktywności i doświadczenia (patrz
+ * `derivedWeeklySessions`), a nie z osobnego pola w profilu — trzy spójne ze sobą
+ * wartości dawałyby trzy okazje do sprzeczności. Gdy wyliczona liczba przekracza
+ * liczbę zaznaczonych dni, wygrywa kalendarz; R3 zostawia dzień wolny.
+ */
+function derivedDayCount(
+  profile: WeekLayoutProbe & Pick<Profile, 'activityLevel' | 'experience'>,
+): number {
+  const available = new Set(profile.availableDays).size
+  const target = derivedWeeklySessions(profile.activityLevel, profile.experience)
+  return Math.min(available, Math.max(1, target), MAX_TRAINING_DAYS)
+}
+
+/**
+ * Ile sesji ułoży plan — do pokazania w profilu i w kreatorze.
+ *
+ * Przy stałym układzie odpowiedź daje ON, nie wyliczenie z aktywności: dni są
+ * podane wprost, więc „plan ułoży 5 sesji" byłoby nieprawdą o planie, który
+ * ułoży cztery. Reguła kolizji może jeszcze odebrać sesję przy dniach pod rząd —
+ * plan mówi o tym własnym ostrzeżeniem.
+ */
+export function plannedWeeklySessions(
+  profile: WeekLayoutProbe & Pick<Profile, 'activityLevel' | 'experience'>,
+  layout: WeekLayout | null = FIXED_WEEK_LAYOUT,
+): number {
+  if (layout && fixedLayoutApplies(profile, layout)) return layout.length
+  return derivedDayCount(profile)
+}
+
+/** Rozkład wyliczony z dostępnych dni, aktywności i doświadczenia. */
+function derivedDays(profile: Profile): Map<Weekday, ScheduledDay> {
   const available = [...new Set(profile.availableDays)].sort((a, b) => a - b)
   const canStrength = profile.equipment.some((e) => e === 'gym' || e === 'dumbbells' || e === 'home')
   const canRun = profile.equipment.includes('running')
   const canSwim = profile.equipment.includes('pool')
   const canCardio = canRun || canSwim
 
-  /**
-   * Ile dni faktycznie trenujemy.
-   *
-   * Liczba sesji wynika z poziomu aktywności i doświadczenia (patrz
-   * `derivedWeeklySessions`), a nie z osobnego pola w profilu. Gdy wyliczona
-   * liczba przekracza liczbę zaznaczonych dni, wygrywa kalendarz.
-   * R3 zostawia zawsze przynajmniej jeden dzień wolny.
-   */
-  const target = derivedWeeklySessions(profile.activityLevel, profile.experience)
-  const dayCount = Math.min(available.length, Math.max(1, target), MAX_TRAINING_DAYS)
+  const dayCount = derivedDayCount(profile)
   // Wybrane dni rozstawiamy równomiernie, a nie bierzemy pierwszych z rzędu.
   const trainingDays = spreadIndices(available.length, dayCount).map(
     (index) => available[index] as Weekday,
@@ -95,16 +256,21 @@ export function weeklySchedule(profile: Profile): ScheduledDay[] {
     canSwim,
   )
   const strengthPositions = new Set(spreadIndices(trainingDays.length, strengthCount))
-  const focuses = focusPlan(strengthCount, profile.experience, profile.emphasis)
 
   const days = new Map<Weekday, ScheduledDay>()
-  let focusCursor = 0
+  let strengthCursor = 0
   let cardioCursor = 0
 
   for (const [index, dayOfWeek] of trainingDays.entries()) {
     if (strengthPositions.has(index)) {
-      const focus = focuses[focusCursor++] ?? 'full'
-      days.set(dayOfWeek, { dayOfWeek, type: 'strength', focus, hard: true })
+      days.set(dayOfWeek, {
+        dayOfWeek,
+        type: 'strength',
+        focus: 'full',
+        workoutId: WORKOUT_ROTATION[strengthCursor % WORKOUT_ROTATION.length] as 'A' | 'B',
+        hard: true,
+      })
+      strengthCursor++
       continue
     }
 
@@ -140,13 +306,7 @@ export function weeklySchedule(profile: Profile): ScheduledDay[] {
     }
   }
 
-  const schedule = ALL_WEEKDAYS.map(
-    (dayOfWeek) => days.get(dayOfWeek) ?? { dayOfWeek, type: 'rest' as SessionType, hard: false },
-  )
-
-  applyLegRunConflict(schedule)
-  applyHardStreakLimit(schedule)
-  return schedule
+  return days
 }
 
 export function isLegHeavyFocus(focus: SessionFocus | undefined): boolean {
@@ -183,48 +343,6 @@ function plannedStrengthCount(
       : Math.min(MAX_STRENGTH_DAYS_WITH_CARDIO, MAX_STRENGTH_DAYS[profile.experience])
 
   return Math.max(0, Math.min(cap, dayCount - cardioDays))
-}
-
-/**
- * Podział sesji siłowych.
- *
- * Ukierunkowanie zmienia ROZKŁAD OBJĘTOŚCI, nie dobór „damskich" ćwiczeń —
- * przy nacisku na dolną część ciała dostajemy dwie sesje dolne (w tym jedną
- * biodrowo-pośladkową) na jedną górną, a nie inne ruchy.
- */
-function focusPlan(
-  count: number,
-  experience: Experience,
-  emphasis: TrainingEmphasis = 'balanced',
-): SessionFocus[] {
-  if (count <= 0) return []
-
-  // Jedna sesja w tygodniu musi objąć całe ciało, niezależnie od nacisku.
-  if (count === 1) return ['full']
-
-  if (emphasis === 'lowerBody') {
-    // Przy dwóch sesjach nacisk objawia się TYM, że dzień dolny jest dniem
-    // biodrowo-pośladkowym — a nie odebraniem sesji górnej.
-    if (count === 2) return ['glutes', 'upper']
-    if (count === 3) return ['lower', 'upper', 'glutes']
-    if (count === 4) return ['lower', 'upper', 'glutes', 'full']
-    return ['lower', 'upper', 'glutes', 'upper', 'full']
-  }
-
-  if (emphasis === 'upperBody') {
-    if (count === 2) return ['upper', 'lower']
-    if (count === 3) return ['push', 'pull', 'lower']
-    if (count === 4) return ['push', 'pull', 'lower', 'upper']
-    return ['push', 'pull', 'lower', 'upper', 'full']
-  }
-
-  if (count === 2) return ['full', 'full']
-  if (count === 3) {
-    // Początkujący zyskują więcej na częstotliwości niż na podziale.
-    return experience === 'beginner' ? ['full', 'full', 'full'] : ['push', 'pull', 'legs']
-  }
-  if (count === 4) return ['upper', 'lower', 'upper', 'lower']
-  return ['push', 'pull', 'legs', 'upper', 'lower']
 }
 
 function runVariantFor(profile: Profile, cardioCursor: number): RunVariant {

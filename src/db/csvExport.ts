@@ -7,7 +7,7 @@ import type {
   WeightEntry,
 } from '@/domain/types'
 import { weightTrend } from '@/domain/calc'
-import { EXERCISES_BY_ID } from '@/lib/catalog'
+import { exerciseName } from '@/lib/catalog'
 import { BODY_METRIC_LABELS } from '@/lib/labels'
 import {
   BODY_METRICS,
@@ -75,7 +75,7 @@ export function setLogCsv(logs: readonly SessionLog[], sets: readonly SetLog[]):
       return [
         log.date,
         log.status,
-        EXERCISES_BY_ID.get(set.exerciseId)?.name ?? set.exerciseId,
+        exerciseName(set.exerciseId),
         set.setIndex + 1,
         set.reps,
         set.weightKg ?? '',

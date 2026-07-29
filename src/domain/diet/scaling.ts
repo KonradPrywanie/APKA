@@ -1,4 +1,4 @@
-import type { Macros, MealIngredient, MealSlot, Product, Recipe } from '../types'
+import type { Macros, MealIngredient, MealSlot, Recipe, Unit } from '../types'
 
 /** Alias na `MealIngredient` — ta sama struktura, inny kontekst użycia. */
 export type ScaledIngredient = MealIngredient
@@ -15,84 +15,62 @@ export interface ScaledMeal {
 export const EMPTY_MACROS: Macros = { kcal: 0, proteinG: 0, fatG: 0, carbsG: 0 }
 
 /**
- * Zaokrągla gramaturę do kroku produktu i nigdy nie zwraca zera.
+ * Krok zaokrąglania ilości po przeskalowaniu porcji.
  *
- * To jedno miejsce decyduje o tym, czy jadłospis wygląda jak jedzenie.
- * Dla produktów dyskretnych `roundToG` równa się masie jednej sztuki,
- * więc ta funkcja gwarantuje całe jajka i całe kromki — nie ma osobnej
- * gałęzi dla „dyskretnych", bo byłaby drugim źródłem prawdy.
+ * Pięć gramów i pięć mililitrów, bo tyle da się odmierzyć w kuchni: „137 g
+ * kurczaka" jest liczbą z solvera, nie z przepisu. Sztuki idą co pół, bo
+ * arkusz sam używa połówek („Jajko (1/2 szt)").
  */
-export function roundGrams(grams: number, roundToG: number): number {
-  if (roundToG <= 0) throw new RangeError('Krok zaokrąglania musi być dodatni')
-  const steps = Math.round(grams / roundToG)
-  return Math.max(1, steps) * roundToG
-}
+const STEP: Record<Unit, number> = { g: 5, ml: 5, piece: 0.5 }
 
-export function macrosOf(
-  ingredients: readonly ScaledIngredient[],
-  products: ReadonlyMap<string, Product>,
-): Macros {
-  let kcal = 0
-  let proteinG = 0
-  let fatG = 0
-  let carbsG = 0
-
-  for (const ing of ingredients) {
-    const product = products.get(ing.productId)
-    if (!product) continue
-    const factor = ing.grams / 100
-    kcal += product.kcalPer100g * factor
-    proteinG += product.proteinPer100g * factor
-    fatG += product.fatPer100g * factor
-    carbsG += product.carbsPer100g * factor
-  }
-
-  return {
-    kcal: Math.round(kcal),
-    proteinG: round1(proteinG),
-    fatG: round1(fatG),
-    carbsG: round1(carbsG),
-  }
+/** Zaokrągla ilość do kroku jednostki; nigdy nie schodzi do zera. */
+export function roundAmount(amount: number, unit: Unit): number {
+  const step = STEP[unit]
+  const steps = Math.round(amount / step)
+  return round2(Math.max(1, steps) * step)
 }
 
 /**
  * Skaluje przepis do zadanego mnożnika porcji.
  *
- * Składniki `scalable: false` (przyprawy) zostają na gramaturze bazowej —
- * podwójna porcja obiadu nie oznacza podwójnej ilości soli.
+ * Makro mnożymy przez ten sam współczynnik co ilości i to jest poprawne:
+ * kalorie i makroskładniki są liniowe w masie porcji. Wartości bazowe pochodzą
+ * z arkusza — nie liczymy ich ponownie ze składników, bo nie mamy (i nie
+ * chcemy zgadywać) wartości odżywczych 267 produktów.
  *
- * Makro liczymy z gramatur JUŻ ZAOKRĄGLONYCH. To celowe: użytkownik zobaczy
- * „160 g kurczaka", więc kalorie muszą odpowiadać 160 g, a nie 153,7 g.
+ * Rozjazd, o którym warto wiedzieć: ilości są zaokrąglane do 5 g, a makro nie.
+ * Przy najgorszym trafieniu daje to ±2,5 g na składniku, czyli ułamek procenta
+ * dziennego bilansu — mniej, niż wynosi różnica między dwoma piersiami
+ * z kurczaka tej samej wagi. Odwrotna kolejność (liczenie makra z zaokrąglonych
+ * gramatur) wymagałaby właśnie tych wartości na 100 g, których nie ma.
+ *
+ * Składniki bez podanej ilości (czosnek, sok z cytryny, erytrytol) zostają bez
+ * zmian — potrojenie „czosnku" nie znaczy nic, a fałszowałoby listę zakupów.
  */
-export function scaleRecipe(
-  recipe: Recipe,
-  slot: MealSlot,
-  scale: number,
-  products: ReadonlyMap<string, Product>,
-): ScaledMeal {
-  const ingredients: ScaledIngredient[] = []
-
-  for (const ing of recipe.ingredients) {
-    const product = products.get(ing.productId)
-    if (!product) continue
-
-    const raw = ing.scalable ? ing.baseGrams * scale : ing.baseGrams
-    const grams = roundGrams(raw, product.roundToG)
-
-    ingredients.push(
-      product.discrete && product.gramsPerPiece
-        ? { productId: ing.productId, grams, pieces: Math.round(grams / product.gramsPerPiece) }
-        : { productId: ing.productId, grams },
-    )
-  }
+export function scaleRecipe(recipe: Recipe, scale: number): ScaledMeal {
+  const ingredients: ScaledIngredient[] = recipe.ingredients.map((ing) => ({
+    name: ing.name,
+    amount: ing.amount === null ? null : roundAmount(ing.amount * scale, ing.unit),
+    unit: ing.unit,
+    ...(ing.label === undefined ? {} : { label: ing.label }),
+  }))
 
   return {
     recipeId: recipe.id,
-    slot,
+    slot: recipe.slot,
     scale: round2(scale),
     ingredients,
-    macros: macrosOf(ingredients, products),
+    macros: scaleMacros(recipe.macros, scale),
     prepMinutes: recipe.prepMinutes,
+  }
+}
+
+export function scaleMacros(macros: Macros, scale: number): Macros {
+  return {
+    kcal: Math.round(macros.kcal * scale),
+    proteinG: round1(macros.proteinG * scale),
+    fatG: round1(macros.fatG * scale),
+    carbsG: round1(macros.carbsG * scale),
   }
 }
 

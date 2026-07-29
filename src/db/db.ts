@@ -68,6 +68,38 @@ export class FitPlannerDb extends Dexie {
     this.version(2).stores({
       bodyMeasurements: 'id, date, updatedAt',
     })
+
+    /**
+     * ── Wersja 3 ────────────────────────────────────────────────────────
+     * Przepisy i treningi z arkuszy trenera zastąpiły dawny katalog.
+     *
+     * Schemat tabel się nie zmienia, ale ZAWARTOŚĆ starych planów i jadłospisów
+     * przestała mieć znaczenie: wskazują na identyfikatory przepisów i ćwiczeń,
+     * których już nie ma. Sesja pokazywałaby „a1-hip-thrust" jako nazwę, posiłek
+     * nie miałby składników, lista zakupów odwoływałaby się do produktów
+     * usuniętej bazy.
+     *
+     * Dlatego migracja usuwa MIĘKKO plany, sesje, jadłospisy i listy zakupów,
+     * a aplikacja pokazuje wtedy zwykłe „brak planu" / „brak jadłospisu"
+     * z przyciskiem generowania. LOG TRENINGOWY I DZIENNIK POSIŁKÓW ZOSTAJĄ
+     * NIETKNIĘTE — historia jest append-only i nie kasuje się jej przy zmianie
+     * katalogu, nawet gdy w statystykach zostaną surowe identyfikatory ćwiczeń.
+     */
+    this.version(3)
+      .stores({})
+      .upgrade(async (tx) => {
+        const now = new Date().toISOString()
+        for (const table of ['trainingPlans', 'plannedSessions', 'plannedMeals', 'shoppingLists']) {
+          const rows = await tx.table(table).toArray()
+          await tx.table(table).bulkPut(
+            rows.map((row: { deletedAt?: string | null }) => ({
+              ...row,
+              deletedAt: row.deletedAt ?? now,
+              updatedAt: now,
+            })),
+          )
+        }
+      })
   }
 }
 

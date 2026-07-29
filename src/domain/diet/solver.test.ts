@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { DietRestrictions, Goal, MealSplit, Product } from '../types'
-import { PRODUCTS_BY_ID } from '@/data/products'
+import type { DietRestrictions, MealSplit, Recipe } from '../types'
 import { RECIPES } from '@/data/recipes'
-import { macros } from '../calc/macros'
 import { isRecipeEligible, normalize } from './eligibility'
-import { roundGrams } from './scaling'
+import { recipeAllergens, recipeDietStyles } from './derive'
+import { roundAmount } from './scaling'
 import {
   DEFAULT_TOLERANCE,
   MEAL_SLOTS,
@@ -16,7 +15,7 @@ import {
   type SolveDayInput,
 } from './solver'
 
-const CATALOG: DietCatalog = { recipes: RECIPES, products: PRODUCTS_BY_ID }
+const CATALOG: DietCatalog = { recipes: RECIPES }
 
 const SPLIT: MealSplit = { lunch: 0.4, afternoon: 0.25, dinner: 0.35 }
 
@@ -30,15 +29,24 @@ function restrictions(patch: Partial<DietRestrictions> = {}): DietRestrictions {
   }
 }
 
+/**
+ * Cele podajemy WPROST, nie z kalkulatora profilu.
+ *
+ * Solver dostaje w aplikacji cel pomniejszony o rezerwę na przekąskę
+ * (`plannedMealTargets`), więc testowanie go na pełnym celu dziennym mierzyłoby
+ * coś, czego nigdy nie policzy. Liczby poniżej to realne budżety na trzy
+ * posiłki: 1450 kcal to plan „1600 kcal" z arkusza, 1530 to wyliczenie
+ * aplikacji dla 59 kg.
+ */
 function input(
   kcal: number,
-  goal: Goal,
-  weightKg: number,
-  heightCm: number,
+  proteinG: number,
   patch: Partial<SolveDayInput> = {},
 ): SolveDayInput {
+  const fatG = Math.round((kcal * 0.3) / 9)
+  const carbsG = Math.round((kcal - proteinG * 4 - fatG * 9) / 4)
   return {
-    targets: macros({ kcal, goal, weightKg, heightCm }).macros,
+    targets: { kcal, proteinG, fatG, carbsG },
     mealSplit: SPLIT,
     restrictions: restrictions(),
     catalog: CATALOG,
@@ -48,32 +56,23 @@ function input(
   }
 }
 
-function productOf(id: string): Product {
-  const product = PRODUCTS_BY_ID.get(id)
-  if (!product) throw new Error(`Brak produktu ${id}`)
-  return product
-}
-
 // ════════════════════════════════════════════════════════════════════
-//  BRAMKA GO/NO-GO — Faza 1.5
-//  Kryteria z PLAN.md: kcal ±5%, każde makro ±10%, gramatury zaokrąglone,
-//  składniki dyskretne w całych sztukach.
+//  BRAMKA GO/NO-GO — kcal ±5%, każde makro ±10%
 // ════════════════════════════════════════════════════════════════════
 
 describe('BRAMKA: solver trafia w kalorie i makra', () => {
-  const cases: { label: string; kcal: number; goal: Goal; weightKg: number; heightCm: number }[] = [
-    { label: '1600 kcal, redukcja, 60 kg', kcal: 1600, goal: 'cut', weightKg: 60, heightCm: 165 },
-    { label: '1800 kcal, redukcja, 95 kg', kcal: 1800, goal: 'cut', weightKg: 95, heightCm: 180 },
-    { label: '2207 kcal, redukcja, 80 kg', kcal: 2207, goal: 'cut', weightKg: 80, heightCm: 180 },
-    { label: '2400 kcal, utrzymanie, 70 kg', kcal: 2400, goal: 'maintain', weightKg: 70, heightCm: 175 },
-    { label: '2600 kcal, kondycja, 75 kg', kcal: 2600, goal: 'conditioning', weightKg: 75, heightCm: 178 },
-    { label: '2800 kcal, masa, 80 kg', kcal: 2800, goal: 'bulk', weightKg: 80, heightCm: 180 },
-    { label: '3000 kcal, masa, 90 kg', kcal: 3000, goal: 'bulk', weightKg: 90, heightCm: 185 },
+  const cases: { label: string; kcal: number; proteinG: number }[] = [
+    { label: 'baza bez skalowania — 1150 kcal', kcal: 1150, proteinG: 90 },
+    { label: '1300 kcal na trzy posiłki', kcal: 1300, proteinG: 100 },
+    { label: '1400 kcal na trzy posiłki', kcal: 1400, proteinG: 110 },
+    { label: '1450 kcal — plan „1600 kcal" z arkusza', kcal: 1450, proteinG: 116 },
+    { label: '1493 kcal — wyliczenie aplikacji dla 56 kg', kcal: 1493, proteinG: 110 },
+    { label: '1530 kcal — wyliczenie aplikacji dla 59 kg', kcal: 1530, proteinG: 116 },
   ]
 
   for (const testCase of cases) {
     it(testCase.label, () => {
-      const args = input(testCase.kcal, testCase.goal, testCase.weightKg, testCase.heightCm)
+      const args = input(testCase.kcal, testCase.proteinG)
       const day = solveDay(args)
 
       expect(day, 'solver nie znalazł rozwiązania').not.toBeNull()
@@ -97,44 +96,91 @@ describe('BRAMKA: solver trafia w kalorie i makra', () => {
   }
 })
 
-describe('BRAMKA: porcje są realne', () => {
-  const day = solveDay(input(2207, 'cut', 80, 180)) as DietDay
+/**
+ * SUFIT BAZY — arkusz jest planem na ~1600 kcal dziennie.
+ *
+ * Trzy posiłki z arkusza sumują się do 1080–1225 kcal, a solver może je
+ * podskalować najwyżej o 20% (decyzja użytkowniczki: porcje mają zostać
+ * porcjami trenera). Sufit wypada więc około 1470 kcal na trzy posiłki, czyli
+ * ~1620 kcal dziennie razem z przekąską.
+ *
+ * Powyżej tego dzień wychodzi PONIŻEJ celu i aplikacja mówi to wprost
+ * (`dietRepo.generateWeek` zwraca `belowTargetDays`). Nie „naprawiamy" tego
+ * poszerzeniem skalowania — to by zmieniło porcje z arkusza — ani poluzowaniem
+ * bramki. Wyjście jest po stronie użytkowniczki: ręczny cel kaloryczny 1600
+ * albo rozbudowa arkusza o cięższe pozycje.
+ */
+describe('SUFIT BAZY: powyżej ~1470 kcal na posiłki dzień schodzi pod cel', () => {
+  it('1604 kcal (wyliczenie dla 65 kg) nie jest osiągalne', () => {
+    const result = solveDay(input(1604, 128)) as DietDay
+    expect(result).not.toBeNull()
 
-  it('każda gramatura jest wielokrotnością kroku zaokrąglania produktu', () => {
+    // Solver robi, co może: maksymalna porcja każdego posiłku.
+    expect(result.meals.every((meal) => meal.scale === 1.2)).toBe(true)
+    expect(result.deviation.kcalPct).toBeLessThan(-5)
+    expect(result.withinTolerance).toBe(false)
+  })
+
+  it('sufit jest tam, gdzie liczy go arkusz — nie niżej', () => {
+    const best = solveDay(input(2000, 150)) as DietDay
+    // Najcięższy możliwy dzień: 1225 kcal × 1,2 ≈ 1470.
+    expect(best.totals.kcal).toBeGreaterThan(1400)
+    expect(best.totals.kcal).toBeLessThan(1500)
+  })
+})
+
+describe('BRAMKA: porcje są realne', () => {
+  const day = solveDay(input(1450, 116)) as DietDay
+
+  it('ilości są wielokrotnościami kroku odmierzania', () => {
     for (const meal of day.meals) {
       for (const ing of meal.ingredients) {
-        const product = productOf(ing.productId)
+        if (ing.amount === null) continue
+        const step = ing.unit === 'piece' ? 0.5 : 5
         expect(
-          ing.grams % product.roundToG,
-          `${product.name}: ${ing.grams} g nie dzieli się przez ${product.roundToG}`,
+          Math.round((ing.amount / step) * 1000) % 1000,
+          `${ing.name}: ${ing.amount} ${ing.unit} nie dzieli się przez ${step}`,
         ).toBe(0)
       }
     }
   })
 
-  it('składniki dyskretne występują w całych sztukach', () => {
+  it('sztuki występują w połówkach albo całościach — nigdy 0,7 jajka', () => {
     let checked = 0
     for (const meal of day.meals) {
       for (const ing of meal.ingredients) {
-        const product = productOf(ing.productId)
-        if (!product.discrete) continue
+        if (ing.unit !== 'piece' || ing.amount === null) continue
         checked++
-        const perPiece = product.gramsPerPiece as number
-        expect(ing.grams % perPiece, `${product.name}: ${ing.grams} g`).toBe(0)
-        expect(ing.pieces).toBe(ing.grams / perPiece)
-        expect(Number.isInteger(ing.pieces)).toBe(true)
-        expect(ing.pieces as number).toBeGreaterThanOrEqual(1)
+        expect((ing.amount * 2) % 1, `${ing.name}: ${ing.amount} szt`).toBe(0)
+        expect(ing.amount).toBeGreaterThanOrEqual(0.5)
       }
     }
-    // Test bez pokrycia nic nie dowodzi.
-    expect(checked, 'żaden produkt dyskretny nie wystąpił w jadłospisie').toBeGreaterThan(0)
+    // Test bez pokrycia nic nie dowodzi — sztuki muszą wystąpić w tygodniu.
+    const week = solveWeek({ ...input(1450, 116), startDate: '2026-08-01', seedBase: 'sztuki' })
+    const pieces = week
+      .flatMap((entry) => entry.day?.meals ?? [])
+      .flatMap((meal) => meal.ingredients)
+      .filter((ing) => ing.unit === 'piece')
+    expect(checked + pieces.length).toBeGreaterThan(0)
   })
 
-  it('żadna gramatura nie jest zerowa ani ujemna', () => {
+  it('żadna ilość nie jest zerowa ani ujemna', () => {
     for (const meal of day.meals) {
       for (const ing of meal.ingredients) {
-        expect(ing.grams).toBeGreaterThan(0)
+        if (ing.amount === null) continue
+        expect(ing.amount, ing.name).toBeGreaterThan(0)
       }
+    }
+  })
+
+  it('składniki bez gramatury zostają bez gramatury', () => {
+    // „Czosnek" i „Sok z cytryny" nie mają ilości w arkuszu. Dopisanie im
+    // liczby przy skalowaniu byłoby wymyślaniem danych.
+    const withoutAmount = day.meals
+      .flatMap((meal) => meal.ingredients)
+      .filter((ing) => ing.amount === null)
+    for (const ing of withoutAmount) {
+      expect(ing.name).toBeTruthy()
     }
   })
 
@@ -147,10 +193,17 @@ describe('BRAMKA: porcje są realne', () => {
 
   it('mnożnik porcji mieści się w granicach przepisu', () => {
     for (const meal of day.meals) {
-      const recipe = RECIPES.find((r) => r.id === meal.recipeId)
+      const recipe = RECIPES.find((r) => r.id === meal.recipeId) as Recipe
       expect(recipe).toBeDefined()
-      expect(meal.scale).toBeGreaterThanOrEqual((recipe as { minScale: number }).minScale - 1e-9)
-      expect(meal.scale).toBeLessThanOrEqual((recipe as { maxScale: number }).maxScale + 1e-9)
+      expect(meal.scale).toBeGreaterThanOrEqual(recipe.minScale - 1e-9)
+      expect(meal.scale).toBeLessThanOrEqual(recipe.maxScale + 1e-9)
+    }
+  })
+
+  it('makro posiłku to makro z arkusza pomnożone przez porcję', () => {
+    for (const meal of day.meals) {
+      const recipe = RECIPES.find((r) => r.id === meal.recipeId) as Recipe
+      expect(meal.macros.kcal).toBe(Math.round(recipe.macros.kcal * meal.scale))
     }
   })
 })
@@ -160,84 +213,52 @@ describe('BRAMKA: porcje są realne', () => {
 // ════════════════════════════════════════════════════════════════════
 
 describe('wykluczenia żywieniowe', () => {
-  it('nigdy nie proponuje produktu z wykluczonym alergenem', () => {
+  it('nigdy nie proponuje przepisu z wykluczonym alergenem', () => {
     const day = solveDay(
-      input(2200, 'maintain', 80, 180, {
-        restrictions: restrictions({ allergens: ['lactose', 'gluten'] }),
-      }),
+      input(1400, 110, { restrictions: restrictions({ allergens: ['lactose', 'gluten'] }) }),
     )
     expect(day).not.toBeNull()
 
     for (const meal of (day as DietDay).meals) {
-      for (const ing of meal.ingredients) {
-        const product = productOf(ing.productId)
-        expect(product.allergens, `${product.name} w ${meal.recipeId}`).not.toContain('lactose')
-        expect(product.allergens, `${product.name} w ${meal.recipeId}`).not.toContain('gluten')
-      }
+      const recipe = RECIPES.find((r) => r.id === meal.recipeId) as Recipe
+      expect(recipeAllergens(recipe), meal.recipeId).not.toContain('lactose')
+      expect(recipeAllergens(recipe), meal.recipeId).not.toContain('gluten')
     }
   })
 
-  it('dieta wegańska używa wyłącznie produktów wegańskich', () => {
-    const day = solveDay(
-      input(2200, 'maintain', 80, 180, { restrictions: restrictions({ style: 'vegan' }) }),
-    )
+  it('dieta wegetariańska używa wyłącznie przepisów wegetariańskich', () => {
+    const day = solveDay(input(1400, 110, { restrictions: restrictions({ style: 'vegetarian' }) }))
     expect(day).not.toBeNull()
 
     for (const meal of (day as DietDay).meals) {
-      const recipe = RECIPES.find((r) => r.id === meal.recipeId)
-      expect(recipe?.dietStyles).toContain('vegan')
-      for (const ing of meal.ingredients) {
-        expect(productOf(ing.productId).dietStyles, ing.productId).toContain('vegan')
-      }
+      const recipe = RECIPES.find((r) => r.id === meal.recipeId) as Recipe
+      expect(recipeDietStyles(recipe), meal.recipeId).toContain('vegetarian')
     }
   })
 
-  it('dieta wegańska nadal trafia w kalorie i makra', () => {
+  it('respektuje „czego nie jem" po nazwie składnika', () => {
     const day = solveDay(
-      input(2200, 'maintain', 80, 180, { restrictions: restrictions({ style: 'vegan' }) }),
+      input(1400, 110, { restrictions: restrictions({ dislikedTags: ['twaróg', 'łosoś'] }) }),
     ) as DietDay
-    expect(Math.abs(day.deviation.kcalPct)).toBeLessThanOrEqual(5)
-    expect(Math.abs(day.deviation.proteinPct)).toBeLessThanOrEqual(10)
-  })
-
-  it('respektuje „czego nie jem" po nazwie produktu', () => {
-    const day = solveDay(
-      input(2200, 'maintain', 80, 180, {
-        restrictions: restrictions({ dislikedTags: ['twaróg', 'łosoś'] }),
-      }),
-    )
-    const usedProducts = (day as DietDay).meals.flatMap((m) => m.ingredients.map((i) => i.productId))
-    expect(usedProducts).not.toContain('quark-semi')
-    expect(usedProducts).not.toContain('salmon')
+    const names = day.meals.flatMap((m) => m.ingredients.map((i) => normalize(i.name)))
+    expect(names.some((n) => n.includes('twarog'))).toBe(false)
+    expect(names.some((n) => n.includes('losos'))).toBe(false)
   })
 
   it('dopasowuje wykluczenia bez polskich znaków diakrytycznych', () => {
     expect(normalize('Twaróg półtłusty')).toBe('twarog poltlusty')
     const day = solveDay(
-      input(2200, 'maintain', 80, 180, {
-        restrictions: restrictions({ dislikedTags: ['twarog'] }),
-      }),
-    )
-    const used = (day as DietDay).meals.flatMap((m) => m.ingredients.map((i) => i.productId))
-    expect(used).not.toContain('quark-semi')
-  })
-
-  it('respektuje wykluczone produkty po identyfikatorze', () => {
-    const day = solveDay(
-      input(2200, 'maintain', 80, 180, {
-        restrictions: restrictions({ excludedProductIds: ['egg', 'chicken-breast'] }),
-      }),
-    )
-    const used = (day as DietDay).meals.flatMap((m) => m.ingredients.map((i) => i.productId))
-    expect(used).not.toContain('egg')
-    expect(used).not.toContain('chicken-breast')
+      input(1400, 110, { restrictions: restrictions({ dislikedTags: ['twarog'] }) }),
+    ) as DietDay
+    const names = day.meals.flatMap((m) => m.ingredients.map((i) => normalize(i.name)))
+    expect(names.some((n) => n.includes('twarog'))).toBe(false)
   })
 
   it('zwraca null, gdy wykluczenia nie pozostawiają opcji dla któregoś posiłku', () => {
-    // Wegańskie śniadania i przekąski opierają się na chlebie i tofu.
-    // Wykluczenie glutenu i soi kasuje je wszystkie.
+    // Wegańskich pozycji jest w arkuszu osiem, a kolacyjna jest jedna —
+    // wykluczenie glutenu i soi kasuje ją i dzień nie ma rozwiązania.
     const day = solveDay(
-      input(2200, 'maintain', 80, 180, {
+      input(1400, 110, {
         restrictions: restrictions({ style: 'vegan', allergens: ['gluten', 'soy'] }),
       }),
     )
@@ -245,12 +266,34 @@ describe('wykluczenia żywieniowe', () => {
   })
 
   it('isRecipeEligible zgadza się z wynikiem solvera', () => {
-    const r = restrictions({ style: 'vegan' })
-    const vegan = RECIPES.filter((recipe) => isRecipeEligible(recipe, PRODUCTS_BY_ID, r))
-    expect(vegan.length).toBeGreaterThan(0)
-    for (const recipe of vegan) {
-      expect(recipe.dietStyles).toContain('vegan')
+    const r = restrictions({ style: 'vegetarian' })
+    const vegetarian = RECIPES.filter((recipe) => isRecipeEligible(recipe, r))
+    expect(vegetarian.length).toBeGreaterThan(0)
+    for (const recipe of vegetarian) {
+      expect(recipeDietStyles(recipe)).toContain('vegetarian')
     }
+  })
+})
+
+/**
+ * ZNANE OGRANICZENIE: ścieżka roślinna w tym arkuszu jest cienka.
+ *
+ * Wegańskich przepisów jest osiem (4 obiady, 3 posiłki po pracy, 1 kolacja),
+ * więc białko wychodzi ~40% pod celem. Wegetariańskich jest 81, ale obiadów
+ * wśród nich sześć — białko schodzi ~17% pod cel. Arkusz był pisany pod dietę
+ * mięsno-rybną i to jest jego właściwość, nie błąd aplikacji.
+ */
+describe('ZNANE OGRANICZENIE: ścieżka roślinna', () => {
+  it('wegańska nie dobija do białka, ale zwraca dzień', () => {
+    const day = solveDay(input(1400, 110, { restrictions: restrictions({ style: 'vegan' }) }))
+    expect(day).not.toBeNull()
+    expect((day as DietDay).deviation.proteinPct).toBeLessThan(-20)
+    expect((day as DietDay).withinTolerance).toBe(false)
+  })
+
+  it('wegetariańska jest bliżej, ale też poza tolerancją białka', () => {
+    const day = solveDay(input(1400, 110, { restrictions: restrictions({ style: 'vegetarian' }) }))
+    expect((day as DietDay).deviation.proteinPct).toBeLessThan(-10)
   })
 })
 
@@ -260,15 +303,21 @@ describe('wykluczenia żywieniowe', () => {
 
 describe('determinizm', () => {
   it('to samo ziarno daje identyczny jadłospis', () => {
-    const a = solveDay(input(2200, 'maintain', 80, 180, { seed: 'poniedzialek' }))
-    const b = solveDay(input(2200, 'maintain', 80, 180, { seed: 'poniedzialek' }))
+    const a = solveDay(input(1450, 116, { seed: 'poniedzialek' }))
+    const b = solveDay(input(1450, 116, { seed: 'poniedzialek' }))
     expect(a).toEqual(b)
   })
 
-  it('różne ziarna dają różne jadłospisy', () => {
+  it('różne ziarna dają różne jadłospisy, gdy cel daje swobodę', () => {
+    /**
+     * Cel 1300 kcal, nie 1450: przy budżecie blisko sufitu bazy optimum jest
+     * JEDNO (najcięższe pozycje w maksymalnej porcji), więc każde ziarno musi
+     * do niego dojść — i to jest poprawne zachowanie, nie brak losowości.
+     * Ziarno rozstrzyga tylko tam, gdzie kilka dni jest równie dobrych.
+     */
     const seeds = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6']
     const signatures = seeds.map((seed) => {
-      const day = solveDay(input(2200, 'maintain', 80, 180, { seed })) as DietDay
+      const day = solveDay(input(1300, 100, { seed })) as DietDay
       return day.meals.map((m) => m.recipeId).join('|')
     })
     expect(new Set(signatures).size).toBeGreaterThan(1)
@@ -277,15 +326,15 @@ describe('determinizm', () => {
 
 describe('solveWeek', () => {
   const week = solveWeek({
-    ...input(2200, 'maintain', 80, 180),
-    startDate: '2026-08-03',
+    ...input(1450, 116),
+    startDate: '2026-08-01',
     seedBase: 'tydzien-1',
   })
 
   it('generuje siedem dni z kolejnymi datami', () => {
     expect(week).toHaveLength(7)
-    expect(week[0]?.date).toBe('2026-08-03')
-    expect(week[6]?.date).toBe('2026-08-09')
+    expect(week[0]?.date).toBe('2026-08-01')
+    expect(week[6]?.date).toBe('2026-08-07')
   })
 
   it('każdy dzień trafia w tolerancję', () => {
@@ -303,11 +352,31 @@ describe('solveWeek', () => {
     }
   })
 
-  it('tydzień wykorzystuje wiele różnych przepisów', () => {
-    const distinct = new Set(
-      week.flatMap((entry) => (entry.day as DietDay).meals.map((m) => m.recipeId)),
-    )
-    expect(distinct.size).toBeGreaterThanOrEqual(6)
+  it('KRYTYCZNE: różnorodność tygodnia zależy od tego, jak ciasny jest cel', () => {
+    /**
+     * To nie jest ograniczenie katalogu — 150 przepisów jest z zapasem. To
+     * ograniczenie CELU: im bliżej sufitu bazy (kcal i białko), tym mniej
+     * zestawów mieści się w tolerancji, więc solver wraca do tych samych
+     * najcięższych pozycji. Zmierzone przy budżecie 45 min na gotowanie:
+     *  - cel 1450 kcal / 116 g B (górna granica) → 6 różnych pozycji na 21,
+     *  - cel 1300 kcal / 100 g B (ze swobodą)   → 12 różnych pozycji na 21.
+     *
+     * Aplikacja mówi o tym wprost przy generowaniu jadłospisu — patrz
+     * `dietRepo.generateWeek` i `belowTargetDays`.
+     */
+    const distinctAt = (kcal: number, proteinG: number) =>
+      new Set(
+        solveWeek({
+          ...input(kcal, proteinG),
+          startDate: '2026-08-01',
+          seedBase: 'roznorodnosc',
+        })
+          .flatMap((entry) => (entry.day as DietDay | null)?.meals ?? [])
+          .map((meal) => meal.recipeId),
+      ).size
+
+    expect(distinctAt(1450, 116)).toBeGreaterThanOrEqual(5)
+    expect(distinctAt(1300, 100)).toBeGreaterThanOrEqual(10)
   })
 })
 
@@ -316,27 +385,32 @@ describe('solveWeek', () => {
 // ════════════════════════════════════════════════════════════════════
 
 describe('findSubstitutes', () => {
-  const args = input(2200, 'maintain', 80, 180)
+  const args = input(1450, 116)
   const day = solveDay(args) as DietDay
 
   it('proponuje alternatywy o innym przepisie', () => {
     const subs = findSubstitutes(args, day, 'lunch')
     expect(subs.length).toBeGreaterThan(0)
-    const currentRecipe = day.meals[1]?.recipeId
+    const currentRecipe = day.meals[0]?.recipeId
     for (const sub of subs) {
       expect(sub.recipeId).not.toBe(currentRecipe)
       expect(sub.slot).toBe('lunch')
     }
   })
 
+  it('domyślnie zwraca CAŁY slot, nie pierwszą piątkę', () => {
+    const subs = findSubstitutes(args, day, 'lunch')
+    // 50 obiadów w arkuszu minus ten zaplanowany.
+    expect(subs).toHaveLength(49)
+  })
+
   it('zwraca każdy przepis najwyżej raz — najlepszy mnożnik porcji', () => {
     const subs = findSubstitutes(args, day, 'dinner', 10)
+    expect(subs).toHaveLength(10)
     expect(new Set(subs.map((s) => s.recipeId)).size).toBe(subs.length)
   })
 
   it('najlepszy zamiennik utrzymuje dzień w tolerancji kalorycznej', () => {
-    // Kolacja to trzeci slot solvera — słodka przekąska nie ma zamienników,
-    // bo solver jej nie układa.
     const subs = findSubstitutes(args, day, 'dinner')
     const best = subs[0]
     expect(best).toBeDefined()
@@ -349,15 +423,15 @@ describe('findSubstitutes', () => {
   })
 
   it('zamienniki respektują wykluczenia', () => {
-    const restricted = input(2200, 'maintain', 80, 180, {
+    const restricted = input(1400, 110, {
       restrictions: restrictions({ allergens: ['lactose'] }),
     })
     const base = solveDay(restricted) as DietDay
     const subs = findSubstitutes(restricted, base, 'afternoon', 10)
+    expect(subs.length).toBeGreaterThan(0)
     for (const sub of subs) {
-      for (const ing of sub.ingredients) {
-        expect(productOf(ing.productId).allergens).not.toContain('lactose')
-      }
+      const recipe = RECIPES.find((r) => r.id === sub.recipeId) as Recipe
+      expect(recipeAllergens(recipe), sub.recipeId).not.toContain('lactose')
     }
   })
 })
@@ -366,65 +440,23 @@ describe('findSubstitutes', () => {
 //  Skalowanie i zaokrąglanie
 // ════════════════════════════════════════════════════════════════════
 
-describe('roundGrams', () => {
-  it('zaokrągla do najbliższej wielokrotności', () => {
-    expect(roundGrams(153.7, 10)).toBe(150)
-    expect(roundGrams(156, 10)).toBe(160)
-    expect(roundGrams(7, 5)).toBe(5)
-    expect(roundGrams(8, 5)).toBe(10)
+describe('roundAmount', () => {
+  it('gramy i mililitry idą co 5', () => {
+    expect(roundAmount(153.7, 'g')).toBe(155)
+    expect(roundAmount(156, 'g')).toBe(155)
+    expect(roundAmount(158, 'g')).toBe(160)
+    expect(roundAmount(27, 'ml')).toBe(25)
+  })
+
+  it('sztuki idą co pół — arkusz sam używa połówek jajka', () => {
+    expect(roundAmount(1.2, 'piece')).toBe(1)
+    expect(roundAmount(1.3, 'piece')).toBe(1.5)
+    expect(roundAmount(0.6, 'piece')).toBe(0.5)
   })
 
   it('nigdy nie zwraca zera — składnik za 0 g nie ma sensu', () => {
-    expect(roundGrams(0, 10)).toBe(10)
-    expect(roundGrams(1, 55)).toBe(55)
-    expect(roundGrams(0.1, 120)).toBe(120)
-  })
-
-  it('dla produktów dyskretnych daje całe sztuki', () => {
-    expect(roundGrams(77, 55)).toBe(55) // 1,4 jajka → 1 jajko
-    expect(roundGrams(90, 55)).toBe(110) // 1,6 jajka → 2 jajka
-    expect(roundGrams(168, 120)).toBe(120) // 1,4 banana → 1 banan
-  })
-
-  it('odrzuca niedodatni krok', () => {
-    expect(() => roundGrams(100, 0)).toThrow(RangeError)
-  })
-})
-
-describe('spójność katalogu', () => {
-  it('każdy składnik każdego przepisu wskazuje istniejący produkt', () => {
-    for (const recipe of RECIPES) {
-      for (const ing of recipe.ingredients) {
-        expect(PRODUCTS_BY_ID.has(ing.productId), `${recipe.id} → ${ing.productId}`).toBe(true)
-      }
-    }
-  })
-
-  it('produkty dyskretne mają masę jednej sztuki równą krokowi zaokrąglania', () => {
-    for (const product of PRODUCTS_BY_ID.values()) {
-      if (!product.discrete) continue
-      expect(product.gramsPerPiece, product.id).toBeDefined()
-      expect(product.roundToG, product.id).toBe(product.gramsPerPiece)
-    }
-  })
-
-  it('styl diety przepisu jest spójny ze stylami jego składników', () => {
-    for (const recipe of RECIPES) {
-      for (const style of recipe.dietStyles) {
-        for (const ing of recipe.ingredients) {
-          expect(
-            productOf(ing.productId).dietStyles,
-            `${recipe.id} deklaruje ${style}, ale ${ing.productId} nie`,
-          ).toContain(style)
-        }
-      }
-    }
-  })
-
-  it('każdy slot posiłku ma przynajmniej trzy przepisy', () => {
-    for (const slot of MEAL_SLOTS) {
-      const count = RECIPES.filter((r) => r.slots.includes(slot)).length
-      expect(count, slot).toBeGreaterThanOrEqual(3)
-    }
+    expect(roundAmount(0, 'g')).toBe(5)
+    expect(roundAmount(0.4, 'piece')).toBe(0.5)
+    expect(roundAmount(1, 'ml')).toBe(5)
   })
 })

@@ -1,11 +1,20 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { Profile, SessionLog } from '@/domain/types'
-import { planRepo, type DeleteWeekSummary } from '@/db/planRepo'
+import { planRepo, refreshWeekFromHistory, type WeekRefreshSummary } from '@/db/planRepo'
 import { sessionLogRepo } from '@/db/repositories'
 import { planWeekRanges } from '@/domain/training/planGenerator'
 import { todayIso } from '@/domain/dates'
-import { formatDateLong, formatDayMonth, formatWeekRange, weeksLabel } from '@/lib/format'
+import {
+  countLabel,
+  formatDateLong,
+  formatDayMonth,
+  formatDistance,
+  formatPace,
+  formatWeekRange,
+  sessionsLabel,
+  weeksLabel,
+} from '@/lib/format'
 import { Badge, Button, Callout, Card, SectionTitle, Spinner } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { PlanRenewalCard, PlanSetupCard } from '../shared/GenerateCards'
@@ -143,15 +152,11 @@ export function PlanScreen({ profile }: { profile: Profile }) {
         ))}
       </div>
 
-      {/* Karta zostaje w drzewie także wtedy, gdy tydzień jest już pusty —
-          inaczej po usunięciu znikałaby razem z sesjami i użytkowniczka nie
-          dostałaby żadnego potwierdzenia, że cokolwiek się stało. */}
       {activeRange && (
-        <DeleteWeekCard
-          planId={plan.id}
+        <RefreshWeekCard
+          profile={profile}
           weekIndex={activeWeek}
           label={formatWeekRange(activeRange.start, activeRange.end)}
-          dayCount={data.sessions.length}
           trainingCount={data.sessions.filter((s) => s.type !== 'rest').length}
         />
       )}
@@ -170,87 +175,128 @@ export function PlanScreen({ profile }: { profile: Profile }) {
 }
 
 /**
- * Usunięcie planu na wybrany tydzień.
+ * Aktualizacja planu na wybrany tydzień z danych z tygodni poprzednich.
  *
- * Po co: tydzień wyjazdu albo choroby nie jest tygodniem treningu, a sesje,
- * których nikt nie zrobi, psują statystykę realizacji — wyglądałyby na
- * pominięte, choć nigdy nie miały się odbyć.
+ * Zastąpiła przycisk „usuń plan na tydzień". Powód zamiany jest w tym, jak
+ * z aplikacji się korzysta: usuwanie dotyczyło tygodnia, którego nie będzie —
+ * sytuacji rzadkiej. Codzienna sytuacja jest odwrotna: tydzień jest w planie,
+ * ale jego liczby pochodzą z momentu generowania i nie wiedzą o treningach
+ * zapisanych od tamtej pory. Ten przycisk przelicza je z logu.
  *
- * Dwa kroki potwierdzenia, jak przy czyszczeniu danych: kasowanie tygodnia
- * jednym kliknięciem obok przełącznika tygodni byłoby zaproszeniem do pomyłki.
- * Sesje już zalogowane zostają — trening, który się odbył, nie przestaje być
- * faktem tylko dlatego, że reszta tygodnia wypada.
+ * Bez potwierdzenia w dwóch krokach: aktualizacja nic nie usuwa, a sesje już
+ * zalogowane pomija. Najgorsze, co może się stać, to brak zmian — i wtedy karta
+ * to mówi wprost, zamiast milczeć.
  */
-function DeleteWeekCard({
-  planId,
+function RefreshWeekCard({
+  profile,
   weekIndex,
   label,
-  dayCount,
   trainingCount,
 }: {
-  planId: string
+  profile: Profile
   weekIndex: number
   label: string
-  /** Wszystkie dni tygodnia w planie, także wolne. Zero = tydzień już usunięty. */
-  dayCount: number
   trainingCount: number
 }) {
-  const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<DeleteWeekSummary | null>(null)
+  const [result, setResult] = useState<WeekRefreshSummary | null>(null)
 
-  async function remove() {
+  async function refresh() {
     setBusy(true)
     try {
-      setResult(await planRepo.deleteWeek(planId, weekIndex))
-      setConfirming(false)
+      setResult(await refreshWeekFromHistory(profile, weekIndex))
     } finally {
       setBusy(false)
     }
   }
 
-  if (dayCount === 0) {
-    return (
-      <Callout title={`Tydzień ${weekIndex + 1} bez planu`}>
-        {result
-          ? `Usunięto ${result.removed} zaplanowanych dni${
-              result.keptLogged > 0
-                ? `, ${result.keptLogged} zostawiono z zalogowanymi treningami`
-                : ''
-            }. `
-          : 'Ten tydzień nie ma zaplanowanych sesji. '}
-        Kolejne dwa tygodnie wygenerujesz przyciskiem poniżej.
-      </Callout>
-    )
-  }
+  const verdictTone = { advance: 'ok', hold: 'neutral', regress: 'warn' } as const
+  const verdictLabel = { advance: 'dokładamy', hold: 'powtarzamy', regress: 'cofamy' } as const
 
   return (
     <Card>
       <SectionTitle
-        hint={`Zostaną usunięte zaplanowane sesje z ${label} (${trainingCount} treningów, ${dayCount} dni w kalendarzu). Zalogowane treningi i historia zostają nietknięte.`}
+        hint={
+          `Przeliczy ${countLabel(trainingCount, ['trening', 'treningi', 'treningów'])} ` +
+          `z ${label} na podstawie tego, co już zrobiłaś: ciężary z ostatnich sesji ` +
+          'i progresji z poprzedniego tygodnia, dystanse i tempo z odbytego cardio. ' +
+          'Sesje z zapisanym treningiem zostają nietknięte.'
+        }
       >
-        Nie trenuję w tym tygodniu
+        Aktualizuj plan na ten tydzień
       </SectionTitle>
 
-      {confirming ? (
-        <div className="grid gap-2">
-          <Callout tone="warn" title="Usunąć plan na ten tydzień?">
-            Sesje znikną z kalendarza. Nie da się ich przywrócić inaczej niż generując
-            plan od nowa.
-          </Callout>
-          <div className="flex gap-2">
-            <Button variant="danger" onClick={remove} disabled={busy} className="flex-1">
-              {busy ? 'Usuwanie…' : 'Tak, usuń ten tydzień'}
-            </Button>
-            <Button variant="ghost" onClick={() => setConfirming(false)}>
-              Anuluj
-            </Button>
-          </div>
+      <Button variant="ghost" onClick={refresh} disabled={busy} className="w-full">
+        {busy ? 'Przeliczanie…' : `Aktualizuj tydzień ${weekIndex + 1} z historii`}
+      </Button>
+
+      {result && (
+        <div className="mt-3 grid gap-2">
+          {result.updatedSessions === 0 ? (
+            <Callout title="Bez zmian">
+              {result.keptLogged > 0
+                ? `Wszystkie dane są już aktualne (${sessionsLabel(result.keptLogged)} pominięto, bo są zalogowane).`
+                : 'Plan na ten tydzień jest już zgodny z historią — nie ma czego przeliczać. ' +
+                  'Zaloguj treningi, żeby kolejne tygodnie miały z czego wynikać.'}
+            </Callout>
+          ) : (
+            <Callout tone="info" title={`Zaktualizowano ${sessionsLabel(result.updatedSessions)}`}>
+              {result.sourceWeekIndex !== null
+                ? `Progresja z tygodnia ${result.sourceWeekIndex + 1}, ciężary z historii, cardio z odbytych sesji.`
+                : 'Pierwszy tydzień planu nie ma poprzednika — ciężary i cardio wzięliśmy z całej historii.'}
+              {result.keptLogged > 0 && ` ${sessionsLabel(result.keptLogged)} pominięto (zalogowane).`}
+            </Callout>
+          )}
+
+          {result.progression.length > 0 && (
+            <ul className="grid gap-2 text-sm">
+              {result.progression.map((entry) => (
+                <li key={entry.exerciseId}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{entry.exerciseName}</span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      <Badge tone={verdictTone[entry.verdict]}>{verdictLabel[entry.verdict]}</Badge>
+                      {entry.suggestedWeightKg !== null && <span>{entry.suggestedWeightKg} kg</span>}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--color-text-dim)]">{entry.reason}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {result.carried.length > 0 && (
+            <div>
+              <p className="text-xs tracking-wide text-[var(--color-text-dim)] uppercase">
+                Ciężary z historii
+              </p>
+              <ul className="mt-1 grid gap-1 text-sm">
+                {result.carried.map((entry) => (
+                  <li key={entry.exerciseId} className="flex justify-between gap-2">
+                    <span>{entry.exerciseName}</span>
+                    <span className="shrink-0">{entry.weightKg} kg</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {result.cardioSessions > 0 && (
+            <Callout tone="info" title="Cardio przeliczone">
+              {result.cardioFromLogs.run && (
+                <span className="block">
+                  Bieganie: {formatDistance(result.cardioFromLogs.run.distanceM)} w tempie{' '}
+                  {formatPace(result.cardioFromLogs.run.paceSecPerKm)}/km jako punkt wyjścia.
+                </span>
+              )}
+              {result.cardioFromLogs.swim && (
+                <span className="block">
+                  Pływanie: {result.cardioFromLogs.swim.laps} długości jako punkt wyjścia.
+                </span>
+              )}
+            </Callout>
+          )}
         </div>
-      ) : (
-        <Button variant="ghost" onClick={() => setConfirming(true)} className="w-full">
-          Usuń plan na tydzień {weekIndex + 1}
-        </Button>
       )}
     </Card>
   )

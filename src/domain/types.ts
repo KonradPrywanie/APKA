@@ -251,24 +251,84 @@ export type MuscleGroup =
   | 'calves'
   | 'abs'
 
-export interface Exercise {
+/**
+ * Katalog ćwiczeń to DWA GOTOWE TRENINGI (FBW A i FBW B) z arkusza trenera,
+ * nie zbiór, z którego aplikacja komponuje sesje.
+ *
+ * Poprzednia wersja miała 34 ćwiczenia i generator dobierający je pod wzorce
+ * ruchowe. Zostało to usunięte świadomie: plan pisany przez trenera pod
+ * konkretną osobę zawiera dobór, kolejność, tempo i przerwy, których żaden
+ * generator nie odgadnie — a dwa źródła prawdy o „dzisiejszym treningu" to
+ * jedno źródło za dużo. Aplikacja odpowiada teraz za kalendarz, progresję
+ * obciążeń z logu i podmianę na alternatywę, nie za wymyślanie ćwiczeń.
+ *
+ * Wzorzec ruchowy (`pattern`) jest jedynym polem, którego arkusz nie zawiera:
+ * potrzebują go reguły progresji (`evaluateProgression`), bo dokładka na
+ * przysiadzie i na izolacji nie może być taka sama. Uzupełniany jawną tabelą
+ * w importerze, nigdy domyślną wartością.
+ */
+export type WorkoutVariant = 'main' | 'alt1' | 'alt2'
+
+export interface WorkoutExercise {
   id: string
   name: string
   pattern: MovementPattern
-  primary: MuscleGroup[]
-  secondary?: MuscleGroup[]
-  /** Ćwiczenie dostępne, jeśli użytkownik ma KTÓRYKOLWIEK z tych sprzętów. */
-  equipment: Equipment[]
-  /** Ćwiczenie wykluczone, jeśli użytkownik ma KTÓRĄKOLWIEK z tych kontuzji. */
-  contraindications: Injury[]
-  minExperience: Experience
+  variant: WorkoutVariant
+  /** Główne partie mięśniowe — opis z arkusza, nie zbiór enumów. */
+  muscles: string
+  description: string
+  /** Uwagi techniczne i fizjoterapeutyczne, punkt po punkcie. */
   cues: string[]
+  /** Zapis tempa ruchu, np. „3010". Znaczenie cyfr: `TEMPO_LEGEND`. */
+  tempo: string
+  tempoNote?: string
+  /** Dolna granica przerwy z arkusza — do szacowania czasu sesji. */
+  restSec: number
+  /** Zapis przerwy ze źródła, np. „90 - 120 sek.". */
+  restLabel: string
+  sets: number
+  setsMax: number
+  reps: number
+  repsMax: number
+  /** Powtórzenia liczone na stronę/nogę, nie łącznie. */
+  perSide: boolean
   /**
-   * Materiał wizualny z licencji dopuszczającej redystrybucję
-   * (free-exercise-db / public domain). Nigdy nie generujemy obrazków AI —
-   * błędna technika w materiale instruktażowym to realne ryzyko kontuzji.
+   * Ciężar startowy w kg albo null, gdy arkusz nie podaje liczby, którą można
+   * podnosić: masa własnego ciała, „Gryf + …" (masa gryfu zależy od suwnicy)
+   * oraz asysta maszyny, gdzie WIĘKSZA liczba znaczy łatwiej.
    */
-  imageUrl?: string
+  startWeightKg: number | null
+  /** Zapis ciężaru ze źródła — pokazujemy go zawsze, także gdy `startWeightKg` jest null. */
+  startWeightLabel: string
+}
+
+/** Ćwiczenie główne i jego dwie alternatywy — jedna pozycja planu treningu. */
+export interface WorkoutSlot {
+  index: number
+  main: WorkoutExercise
+  alternatives: WorkoutExercise[]
+}
+
+export interface Workout {
+  id: 'A' | 'B'
+  name: string
+  /** Podtytuł z arkusza — po co jest ten trening. */
+  focus: string
+  slots: WorkoutSlot[]
+}
+
+export interface WarmupStep {
+  step: number
+  element: string
+  name: string
+  description: string
+  duration: string
+  purpose: string
+}
+
+export interface TempoDigit {
+  digit: number
+  meaning: string
 }
 
 // ─────────────────────────────────────────── Trening — plan
@@ -308,6 +368,8 @@ export type SessionFocus = 'full' | 'upper' | 'lower' | 'push' | 'pull' | 'legs'
 export interface StrengthPayload {
   kind: 'strength'
   focus: SessionFocus
+  /** Z którego treningu z arkusza pochodzi sesja: „A" albo „B". */
+  workoutId: Workout['id']
   exercises: PlannedExercise[]
   estimatedMinutes: number
 }
@@ -412,41 +474,14 @@ export interface CardioLog extends Syncable {
 // ─────────────────────────────────────────────── Dieta — katalog
 
 /**
- * Jednostki. `piece` wymaga `gramsPerPiece`; `ml` wymaga `densityGPerMl`
- * do agregacji na liście zakupów.
+ * Jednostki ilości składnika.
+ *
+ * Trzy, bo tyle występuje w arkuszu przepisów: gramy, mililitry i sztuki
+ * (jajko, ząbek czosnku — także połówki). Bazy produktów z wartościami
+ * na 100 g już nie ma: makro pochodzi z przepisu, więc gęstości i mas sztuki
+ * nie ma po co przeliczać.
  */
-export type Unit = 'g' | 'ml' | 'piece' | 'tbsp' | 'tsp'
-
-export interface Product {
-  id: string
-  name: string
-  /** Jednostka, w której użytkownik myśli o produkcie (do listy zakupów). */
-  displayUnit: Unit
-  kcalPer100g: number
-  proteinPer100g: number
-  fatPer100g: number
-  carbsPer100g: number
-  gramsPerPiece?: number
-  densityGPerMl?: number
-  /**
-   * Składnik dyskretny nie podlega dowolnemu skalowaniu — jajko to 1 szt.,
-   * nigdy 0,7. To rozróżnienie decyduje o tym, czy jadłospis wygląda
-   * jak jedzenie, czy jak wynik solvera.
-   */
-  discrete: boolean
-  /** Krok zaokrąglania gramatury w gramach (mięso/kasze 10, tłuszcze/przyprawy 5). */
-  roundToG: number
-  /** Typowe opakowanie handlowe — nie kupisz 1,8 kg ryżu, kupisz 2 × 1 kg. */
-  packSizeG?: number
-  /** Produkt trafia do sekcji „zapas", nie na główną listę zakupów. */
-  pantryStaple: boolean
-  tags: string[]
-  allergens: Allergen[]
-  /** Style diety, w których produkt jest dopuszczalny. */
-  dietStyles: DietStyle[]
-  /** Kategoria na liście zakupów (nabiał, mięso, warzywa…). */
-  shoppingCategory: string
-}
+export type Unit = 'g' | 'ml' | 'piece'
 
 /**
  * Pory posiłków w kolejności dnia.
@@ -465,28 +500,45 @@ export interface Product {
  */
 export type MealSlot = 'lunch' | 'afternoon' | 'snack' | 'dinner'
 
+/**
+ * Składnik przepisu — nazwą i ilością, tak jak zapisał go autor przepisu.
+ *
+ * Nie ma tu `productId`, bo nie ma już bazy produktów. Powód jest w danych:
+ * arkusz podaje 267 różnych składników i gotowe makro całego posiłku, ale nie
+ * podaje wartości na 100 g. Zbudowanie z tego katalogu produktów wymagałoby
+ * wpisania ~267 zestawów wartości odżywczych z zewnętrznego źródła i przyjęcia,
+ * że zgadzają się z makrem z arkusza. Nie zgadzałyby się — i wtedy jadłospis
+ * miałby dwie różne prawdy o tym samym obiedzie.
+ */
 export interface RecipeIngredient {
-  productId: string
-  baseGrams: number
-  /**
-   * Czy gramatura skaluje się z porcją. Ryż/kurczak/oliwa: tak.
-   * Jajko/banan/kromka: nie — skalują się skokowo lub wcale.
-   */
-  scalable: boolean
+  /** Nazwa jak w przepisie, np. „Pierś z kurczaka". */
+  name: string
+  /** Ilość w jednostce `unit`; null, gdy przepis jej nie podaje („Czosnek"). */
+  amount: number | null
+  unit: Unit
+  /** Zapis ilości ze źródła, np. „2 duże szt 150g" — do wyświetlenia bez zgadywania. */
+  label?: string
 }
 
 export interface Recipe {
   id: string
   name: string
-  /** Sloty, w których przepis ma sens. */
-  slots: MealSlot[]
+  /** Jeden slot — arkusz przypisuje przepis do konkretnej pory dnia. */
+  slot: MealSlot
   ingredients: RecipeIngredient[]
+  /** Przyprawy i zioła bez gramatur — tak, jak podaje je przepis. */
+  spices: string[]
   steps: string[]
   prepMinutes: number
-  /** Nadaje się do gotowania na zapas (prepStyle === 'batch'). */
-  batchFriendly: boolean
-  tags: string[]
-  dietStyles: DietStyle[]
+  /** np. „+chłodzenie", „+noc" — czas, którego nie da się skrócić. */
+  prepNote?: string
+  /**
+   * Makro PORCJI BAZOWEJ, wartość autorytatywna z arkusza.
+   *
+   * Skalowanie porcji mnoży je przez ten sam współczynnik co gramatury —
+   * kalorie są liniowe w porcji, więc to jest poprawne przeliczenie.
+   */
+  macros: Macros
   /** Dopuszczalny zakres mnożnika porcji przy skalowaniu przez solver. */
   minScale: number
   maxScale: number
@@ -495,10 +547,12 @@ export interface Recipe {
 // ───────────────────────────────────────────────── Dieta — plan
 
 export interface MealIngredient {
-  productId: string
-  grams: number
-  /** Liczba sztuk dla produktów dyskretnych (jajka, kromki, banany). */
-  pieces?: number
+  name: string
+  /** Ilość po przeskalowaniu porcji; null, gdy przepis jej nie podaje. */
+  amount: number | null
+  unit: Unit
+  /** Zapis ilości ze źródła — pokazywany, gdy `amount` jest null. */
+  label?: string
 }
 
 export interface PlannedMeal extends Syncable {
@@ -556,12 +610,11 @@ export interface MealLog extends Syncable {
  * kupowanie rzeczy, których kupować nie trzeba.
  */
 export interface ShoppingItem {
-  productId: string
-  /** Sumaryczna potrzebna ilość w gramach (po konwersji jednostek). */
-  totalG: number
-  /** Ilość do wyświetlenia w jednostce produktu. */
-  displayQty: number
-  displayUnit: Unit
+  /** Nazwa składnika z przepisów — ona jest identyfikatorem pozycji. */
+  name: string
+  /** Suma ilości z całego tygodnia; null dla pozycji bez gramatury. */
+  amount: number | null
+  unit: Unit
   category: string
   checked: boolean
 }

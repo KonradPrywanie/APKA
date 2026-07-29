@@ -399,12 +399,12 @@ describe('eksport historii do CSV', () => {
   it('serie treningowe mają nazwy ćwiczeń i policzoną objętość', async () => {
     const log = await sessionLogRepo.record(
       { plannedSessionId: null, date: START, type: 'strength', status: 'done' },
-      [{ exerciseId: 'bench-press', setIndex: 0, reps: 8, weightKg: 80, rpe: 7 }],
+      [{ exerciseId: 'a1-hip-thrust-ze-sztanga', setIndex: 0, reps: 8, weightKg: 80, rpe: 7 }],
     )
     const sets = await sessionLogRepo.setsForSession(log.id)
     const csv = setLogCsv(await sessionLogRepo.all(), sets)
 
-    expect(csv).toContain('Wyciskanie sztangi na płasko')
+    expect(csv).toContain('Hip Thrust ze sztangą')
     expect(csv).toContain('640') // 8 × 80 kg
   })
 

@@ -29,6 +29,16 @@ export interface GenerateWeekResult {
   saved: number
   /** Dni, dla których wykluczenia nie pozostawiły rozwiązania. */
   failedDates: IsoDate[]
+  /**
+   * Dni, w których jadłospis wyszedł ponad 5% PONIŻEJ celu kalorycznego.
+   *
+   * Nie jest to awaria solvera, tylko sufit bazy: arkusz jest planem na ~1600
+   * kcal dziennie (trzy posiłki sumują się do 1080–1225 kcal), a porcje wolno
+   * skalować najwyżej o 20%. Przy wyższym celu solver robi, co może, i mówimy
+   * o tym wprost — zamiast pokazywać „wykonany plan", po którym brakuje
+   * dwustu kalorii.
+   */
+  belowTargetDays: IsoDate[]
 }
 
 function solverInput(profile: Profile, dailyTargets: Macros, seed: string) {
@@ -53,6 +63,18 @@ function toPlannedMeal(date: IsoDate, meal: ScaledMeal, now: string): PlannedMea
     computed: { ...meal.macros },
     updatedAt: now,
     deletedAt: null,
+  }
+}
+
+/** Pusty posiłek dla slotu, którego nie ma w zapisanym dniu. */
+function emptyMeal(slot: MealSlot): ScaledMeal {
+  return {
+    recipeId: '',
+    slot,
+    scale: 1,
+    ingredients: [],
+    macros: { kcal: 0, proteinG: 0, fatG: 0, carbsG: 0 },
+    prepMinutes: 0,
   }
 }
 
@@ -97,12 +119,14 @@ export const dietRepo = {
     const existing = await dietRepo.mealsForWeek(start)
     const meals: PlannedMeal[] = []
     const failedDates: IsoDate[] = []
+    const belowTargetDays: IsoDate[] = []
 
     for (const { date, day } of week) {
       if (!day) {
         failedDates.push(date)
         continue
       }
+      if (day.deviation.kcalPct < -5) belowTargetDays.push(date)
       for (const meal of day.meals) meals.push(toPlannedMeal(date, meal, now))
     }
 
@@ -113,7 +137,7 @@ export const dietRepo = {
       if (meals.length > 0) await db.plannedMeals.bulkAdd(meals)
     })
 
-    return { weekStart: start, saved: meals.length, failedDates }
+    return { weekStart: start, saved: meals.length, failedDates, belowTargetDays }
   },
 
   /** Regeneracja jednego dnia — np. po zmianie celu kalorycznego. */
@@ -140,17 +164,20 @@ export const dietRepo = {
   },
 
   /**
-   * Zamienniki dla jednego posiłku.
+   * Zamienniki dla jednego posiłku — PEŁNA lista, nie pierwsza piątka.
    *
    * Ranking uwzględnia pozostałe posiłki dnia, więc podpowiedzi trzymają
-   * dzienne makro — nie są tylko „innym daniem w tym samym slocie".
+   * dzienne makro — nie są tylko „innym daniem w tym samym slocie". Kolejność
+   * zostaje rankingowa, ale ekran pokazuje wszystko: wybór posiłku bywa
+   * podejmowany z powodu, o którym solver nie wie (co jest w domu, na co jest
+   * dziś ochota), a przy pięciu pozycjach reszta katalogu była nieosiągalna.
    */
   async substitutesFor(
     profile: Profile,
     date: IsoDate,
     slot: MealSlot,
     targets: Macros,
-    limit = 5,
+    limit?: number,
   ): Promise<ScaledMeal[]> {
     const meals = await dietRepo.mealsOnDate(date)
     if (meals.length === 0) return []
@@ -159,7 +186,9 @@ export const dietRepo = {
     // Dzień do wyceny musi być liczony względem TEGO SAMEGO celu, z którego
     // powstał jadłospis — czyli pomniejszonego o rezerwę na przekąskę.
     const day = plannedMealsToDietDay(meals, input.targets)
-    return findSubstitutes(input, day, slot, limit)
+    return limit === undefined
+      ? findSubstitutes(input, day, slot)
+      : findSubstitutes(input, day, slot, limit)
   },
 
   async replaceMeal(mealId: Uuid, replacement: ScaledMeal): Promise<PlannedMeal | undefined> {
@@ -247,16 +276,7 @@ export function plannedMealsToDietDay(meals: readonly PlannedMeal[], targets: Ma
 
   const scaled: ScaledMeal[] = MEAL_SLOTS.map((slot) => {
     const meal = bySlot.get(slot)
-    if (!meal) {
-      return {
-        recipeId: '',
-        slot,
-        scale: 1,
-        ingredients: [],
-        macros: { kcal: 0, proteinG: 0, fatG: 0, carbsG: 0 },
-        prepMinutes: 0,
-      }
-    }
+    if (!meal) return emptyMeal(slot)
     return {
       recipeId: meal.recipeId,
       slot: meal.slot,

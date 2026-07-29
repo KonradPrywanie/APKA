@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import type { MealLog, PlannedMeal } from '@/domain/types'
-import { PRODUCTS_BY_ID, RECIPES_BY_ID } from '@/lib/catalog'
+import { RECIPES_BY_ID } from '@/lib/catalog'
 import { MEAL_SLOT_LABELS } from '@/lib/labels'
-import { formatAmount } from '@/domain/shopping/units'
+import { formatIngredientAmount } from '@/lib/format'
 import { Badge, Button } from '@/components/ui'
 
 export function MealCard({
@@ -79,18 +79,25 @@ export function MealCard({
       {expanded && (
         <div className="mt-2 border-t border-[var(--color-border)] pt-2">
           <ul className="grid gap-1 text-sm">
-            {meal.ingredients.map((ing) => {
-              const product = PRODUCTS_BY_ID.get(ing.productId)
-              return (
-                <li key={ing.productId} className="flex justify-between gap-3">
-                  <span>{product?.name ?? ing.productId}</span>
-                  <span className="shrink-0 text-[var(--color-text-dim)]">
-                    {product ? formatAmount(ing.grams, product) : `${ing.grams} g`}
-                  </span>
-                </li>
-              )
-            })}
+            {meal.ingredients.map((ing) => (
+              <li key={ing.name} className="flex justify-between gap-3">
+                <span>{ing.name}</span>
+                <span className="shrink-0 text-[var(--color-text-dim)]">
+                  {formatIngredientAmount(ing)}
+                </span>
+              </li>
+            ))}
           </ul>
+
+          {/* Przyprawy z przepisu — bez gramatur, tak jak podaje je arkusz.
+              Bez nich instrukcja mówi „dopraw", nie mówiąc czym. */}
+          {recipe && recipe.spices.length > 0 && (
+            <p className="mt-2 text-sm">
+              <span className="text-[var(--color-text-dim)]">Przyprawy: </span>
+              {recipe.spices.join(', ')}
+            </p>
+          )}
+
           {recipe && (
             <ol className="mt-3 grid gap-1 text-sm text-[var(--color-text-dim)]">
               {recipe.steps.map((step, index) => (
@@ -99,6 +106,11 @@ export function MealCard({
                 </li>
               ))}
             </ol>
+          )}
+          {recipe?.prepNote && (
+            <p className="mt-2 text-xs text-[var(--color-text-dim)]">
+              Uwaga na czas: {recipe.prepNote}.
+            </p>
           )}
         </div>
       )}

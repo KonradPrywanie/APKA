@@ -8,10 +8,16 @@ import {
   type PlanInputGap,
 } from '@/domain/training/planInputs'
 import { startOfWeek, todayIso } from '@/domain/dates'
-import { planRepo, type GeneratedPlanResult } from '@/db/planRepo'
-import { dietRepo } from '@/db/dietRepo'
+import { planRepo, type ExtendedPlanResult } from '@/db/planRepo'
+import { dietRepo, type GenerateWeekResult } from '@/db/dietRepo'
 import { shoppingRepo } from '@/db/shoppingRepo'
-import { formatDistance, formatPace, weeksLabel } from '@/lib/format'
+import {
+  formatDateLong,
+  formatDistance,
+  formatPace,
+  sessionsLabel,
+  weeksLabel,
+} from '@/lib/format'
 import { Button, Callout, Card, SectionTitle } from '@/components/ui'
 
 /**
@@ -23,14 +29,20 @@ import { Button, Callout, Card, SectionTitle } from '@/components/ui'
 
 function usePlanGeneration(profile: Profile) {
   const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<GeneratedPlanResult | null>(null)
+  const [result, setResult] = useState<ExtendedPlanResult | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
 
   async function generate() {
     setBusy(true)
     setFailed(null)
     try {
-      setResult(await planRepo.generateAndSave(profile, todayIso()))
+      /**
+       * DOPISUJE dwa tygodnie, których jeszcze nie ma — nie zaczyna planu od nowa.
+       * Każde kolejne kliknięcie dokłada następne dwa, więc plan rośnie zamiast
+       * podmieniać te same tygodnie. Nowy plan powstaje tylko wtedy, gdy nie ma
+       * do czego dopisać (patrz `extendOrGenerate`).
+       */
+      setResult(await planRepo.extendOrGenerate(profile, todayIso()))
     } catch (cause) {
       // Bramka danych wejściowych rzuca wyjątek — patrz `MissingPlanInputsError`.
       setFailed(cause instanceof Error ? cause.message : 'Nie udało się wygenerować planu.')
@@ -131,36 +143,39 @@ export function PlanRenewalCard({
 /**
  * Trzy sytuacje: plan wyczerpany, ostatni tydzień, środek planu.
  *
- * Wszystkie trzy mają TĘ SAMĄ akcję — „wygeneruj plan na kolejne dwa
- * tygodnie". Dawne „wygeneruj plan od nowa" sugerowało start od zera, czyli
- * dokładnie to, czego generator NIE robi: ciężary, dystanse i pozycja w cyklu
- * są przenoszone, a jeśli w logu jest więcej niż w planie (dłuższy bieg,
- * dłuższy dystans w basenie, cięższa seria), to nowy plan startuje od tych
- * wartości. Nazwa przycisku ma to mówić.
+ * Wszystkie trzy mają TĘ SAMĄ akcję — dopisanie kolejnych dwóch tygodni.
+ * Nazwa mówi „dopisz", bo tak to teraz działa: tygodnie doklejają się na końcu
+ * planu, a każde kolejne kliknięcie dokłada następne dwa. Dotychczasowe
+ * tygodnie zostają na miejscu wraz z logami — nic nie jest archiwizowane ani
+ * podmieniane. Ciężary, dystanse i pozycja w cyklu przechodzą z tego, co
+ * zostało zrobione.
  */
 function renewalCopy(timeline: PlanTimeline): { title: string; hint: string; action: string } {
-  const action = `Wygeneruj plan na kolejne ${weeksLabel(DEFAULT_PLAN_WEEKS)}`
+  const action = `Dopisz kolejne ${weeksLabel(DEFAULT_PLAN_WEEKS)}`
   const carryOver =
-    'Nowy plan startuje od tego, co faktycznie zrobiłaś: cięższe serie, dłuższy bieg ' +
-    'i dłuższy dystans w basenie podnoszą punkt wyjścia. Zalogowane treningi zostają nietknięte.'
+    'Dopisane tygodnie startują od tego, co faktycznie zrobiłaś: cięższe serie, dłuższy bieg ' +
+    'i dłuższy dystans w basenie podnoszą punkt wyjścia. Wcześniejsze tygodnie i zalogowane ' +
+    'treningi zostają nietknięte.'
+
+  const lastDate = formatDateLong(timeline.lastDate)
 
   if (timeline.isFinished) {
     return {
       title: 'Plan się zakończył',
-      hint: `Plan obejmował okres do ${timeline.lastDate}. ${carryOver}`,
+      hint: `Plan obejmował okres do ${lastDate}. ${carryOver}`,
       action,
     }
   }
   if (timeline.isFinalWeek) {
     return {
       title: 'Plan kończy się w tym tygodniu',
-      hint: `Ostatni dzień to ${timeline.lastDate}. Możesz wygenerować kolejne dwa tygodnie już teraz — ${carryOver}`,
+      hint: `Ostatni dzień to ${lastDate}. Możesz dopisać kolejne dwa tygodnie już teraz — ${carryOver}`,
       action,
     }
   }
   return {
     title: 'Kolejne dwa tygodnie',
-    hint: `Obecny plan zostanie zarchiwizowany. ${carryOver} Rytm bloków 3 + 1 biegnie dalej, więc deload wypadnie w swoim terminie.`,
+    hint: `Dwa tygodnie doklejone na końcu planu, za ${lastDate}. ${carryOver} Rytm bloków 3 + 1 biegnie dalej, więc deload wypadnie w swoim terminie.`,
     action,
   }
 }
@@ -169,7 +184,7 @@ function GenerationNotes({
   result,
   failed,
 }: {
-  result: GeneratedPlanResult | null
+  result: ExtendedPlanResult | null
   failed: string | null
 }) {
   if (failed) {
@@ -189,6 +204,18 @@ function GenerationNotes({
 
   return (
     <div className="mt-3 grid gap-2">
+      {/* Co się właśnie stało — dopisanie tygodni wygląda inaczej niż nowy plan,
+          a bez tej informacji nie da się poznać, który wariant zadziałał. */}
+      <Callout tone="info" title={result.mode === 'extended' ? 'Tygodnie dopisane' : 'Plan utworzony'}>
+        {result.mode === 'extended'
+          ? `Plan ma teraz ${weeksLabel(result.plan.weeks)}. Dopisane tygodnie ` +
+            `${result.firstWeekIndex + 1}–${result.firstWeekIndex + result.addedWeeks} ` +
+            `zaczynają się ${formatDateLong(result.firstWeekStart)} ` +
+            `(${sessionsLabel(result.sessionCount)}).`
+          : `Plan na ${weeksLabel(result.plan.weeks)} od ${formatDateLong(result.firstWeekStart)} ` +
+            `(${sessionsLabel(result.sessionCount)}). Poprzedni plan nie sięgał bieżącego tygodnia, ` +
+            'więc kolejne tygodnie nie miałyby się czego trzymać — powstał nowy.'}
+      </Callout>
       {result.carriedLoadCount > 0 && (
         <Callout tone="info" title="Ciężary przeniesione z historii">
           {result.carriedLoadCount} ćwiczeń dostało obciążenie z Twoich ostatnich sesji.
@@ -224,7 +251,10 @@ function GenerationNotes({
         </Callout>
       ))}
       {result.warnings.length === 0 && nothingCarried && (
-        <Callout tone="info">Plan wygenerowany bez ostrzeżeń.</Callout>
+        <Callout tone="info">
+          Bez ostrzeżeń. Nic nie zostało przeniesione z historii — to normalne,
+          dopóki nie ma zalogowanych treningów.
+        </Callout>
       )}
     </div>
   )
@@ -240,17 +270,17 @@ export function DietSetupCard({
   weekStart?: string
 }) {
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState<string[] | null>(null)
+  const [result, setResult] = useState<GenerateWeekResult | null>(null)
 
   async function generate() {
     setBusy(true)
     try {
       const start = startOfWeek(weekStart ?? todayIso())
-      const result = await dietRepo.generateWeek(profile, start, targets)
-      setFailed(result.failedDates)
+      const generated = await dietRepo.generateWeek(profile, start, targets)
+      setResult(generated)
       // Lista zakupów wynika z jadłospisu — budujemy ją od razu,
       // żeby użytkownik nie musiał pamiętać o drugim kroku.
-      if (result.saved > 0) await shoppingRepo.build(start)
+      if (generated.saved > 0) await shoppingRepo.build(start)
     } finally {
       setBusy(false)
     }
@@ -266,11 +296,26 @@ export function DietSetupCard({
       <Button onClick={generate} disabled={busy} className="w-full">
         {busy ? 'Generowanie…' : 'Wygeneruj jadłospis na tydzień'}
       </Button>
-      {failed && failed.length > 0 && (
+
+      {result && result.failedDates.length > 0 && (
         <div className="mt-3">
           <Callout tone="warn" title="Część dni bez rozwiązania">
-            Dla {failed.join(', ')} wykluczenia z profilu nie pozostawiły żadnej opcji dla
-            któregoś posiłku. Poluzuj alergeny lub listę „czego nie jem".
+            Dla {result.failedDates.join(', ')} wykluczenia z profilu nie pozostawiły żadnej
+            opcji dla któregoś posiłku. Poluzuj alergeny lub listę „czego nie jem".
+          </Callout>
+        </div>
+      )}
+
+      {/* Sufit bazy przepisów — mówimy o nim wprost, zamiast pokazywać
+          „plan wykonany", po którym brakuje dwustu kalorii. */}
+      {result && result.belowTargetDays.length > 0 && (
+        <div className="mt-3">
+          <Callout tone="warn" title="Jadłospis wychodzi pod celem kalorycznym">
+            {result.belowTargetDays.length} z 7 dni ma ponad 5% mniej kalorii, niż zakłada Twój
+            cel. Arkusz przepisów jest planem
+            na około 1600 kcal dziennie — trzy posiłki sumują się do 1080–1225 kcal, a porcje
+            skalujemy najwyżej o 20%. Przy wyższym celu baza nie ma czym dobić. Możesz ustawić
+            ręczny cel kaloryczny w profilu albo dopisać do arkusza cięższe pozycje.
           </Callout>
         </div>
       )}
