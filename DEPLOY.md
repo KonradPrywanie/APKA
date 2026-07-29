@@ -17,9 +17,14 @@ ekranie głównym. Dev server po LAN pokaże układ, ale tych dwóch rzeczy nie 
 | Binarki dla Linuksa w lockfile | ✅ esbuild, rollup, tailwind-oxide, lightningcss |
 | Sekrety w repozytorium | ✅ brak — aplikacja nie ma kluczy API |
 | Tożsamość Gita | ✅ ustawiona **lokalnie w repo** (nie globalnie) |
-| Repozytorium Gita | ✅ gałąź `main`, commit `64d35c5`, 100 plików |
+| Repozytorium Gita | ✅ gałąź `main`, 104 pliki |
 | Zdalne `origin` | ✅ `https://github.com/KonradPrywanie/APKA.git` |
-| Wypchnięte na GitHub | ❌ **do zrobienia — krok 1** |
+| Wypchnięte na GitHub | ✅ `main` istnieje w zdalnym repozytorium |
+| Poświadczenia do pusha | ✅ zapamiętane — `git push` nie pyta o logowanie |
+
+**Kolejne wersje publikuje się jednym poleceniem** — patrz „Aktualizacje" niżej.
+Kroki 1–3 poniżej to pierwsze uruchomienie; zostają jako instrukcja na wypadek
+odtwarzania wdrożenia od zera.
 
 ---
 
@@ -106,7 +111,7 @@ sekund i wyłapuje rzeczy, których dev server nie pokazuje:
 npm --prefix "C:\AI\Claude\FitPlanner" run build && npm --prefix "C:\AI\Claude\FitPlanner" run preview
 ```
 
-Warto też przed każdym pushem uruchomić testy — 416 sztuk idzie w ok. 7 sekund:
+Warto też przed każdym pushem uruchomić testy — 478 sztuk idzie w ok. 8 sekund:
 
 ```bash
 npm --prefix "C:\AI\Claude\FitPlanner" test
