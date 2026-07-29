@@ -16,41 +16,52 @@ ekranie głównym. Dev server po LAN pokaże układ, ale tych dwóch rzeczy nie 
 | `package-lock.json` spójny z `package.json` | ✅ `npm ci` przejdzie |
 | Binarki dla Linuksa w lockfile | ✅ esbuild, rollup, tailwind-oxide, lightningcss |
 | Sekrety w repozytorium | ✅ brak — aplikacja nie ma kluczy API |
-| Tożsamość Gita | ❌ **nieustawiona — krok 0** |
-| Repozytorium Gita | ❌ **nie istnieje — krok 1** |
+| Tożsamość Gita | ✅ ustawiona **lokalnie w repo** (nie globalnie) |
+| Repozytorium Gita | ✅ gałąź `main`, commit `64d35c5`, 100 plików |
+| Zdalne `origin` | ✅ `https://github.com/KonradPrywanie/APKA.git` |
+| Wypchnięte na GitHub | ❌ **do zrobienia — krok 1** |
 
 ---
 
-## Krok 0 — tożsamość Gita (raz na komputer)
+## Co już jest zrobione
 
-Bez tego `git commit` odmówi. Imię i adres trafiają do **każdego commita** i są
-widoczne publicznie, jeśli repozytorium będzie publiczne — dlatego podstaw własne.
-GitHub udostępnia adres `ID+login@users.noreply.github.com`, jeśli nie chcesz
-pokazywać prywatnego.
+Repozytorium jest zainicjowane i zacommitowane. Tożsamość ustawiono **lokalnie
+w tym repo**, nie globalnie:
 
-```bash
-git config --global user.name "Twoje Imię" && git config --global user.email "twoj@email"
+```
+Konrad Karabacz <konrad.karabacz@gmail.com>
 ```
 
-## Krok 1 — repozytorium i pierwszy commit
+Powód lokalnego zakresu: to maszyna z adresem służbowym, a prywatny adres nie
+powinien wchodzić do firmowych repozytoriów. Konsekwencja: przy każdym **nowym**
+prywatnym repozytorium na tym komputerze trzeba powtórzyć te dwie linie:
 
 ```bash
-cd "C:\AI\Claude\FitPlanner" && git init -b main && git add -A && git commit -m "FitPlanner: pierwsza wersja"
+git config user.name "Konrad Karabacz" && git config user.email "konrad.karabacz@gmail.com"
 ```
 
-`.gitignore` wyklucza `node_modules/`, `dist/` i `dev-dist/`, więc do repozytorium
-wejdzie ok. 100 plików źródłowych.
+Adres w commitach jest widoczny publicznie, jeśli repozytorium będzie publiczne.
+Gdybyś nie chciał pokazywać prywatnego, GitHub daje zamiennik
+`ID+login@users.noreply.github.com` (Settings → Emails).
 
-## Krok 2 — GitHub
+Do repozytorium NIE weszły: `node_modules/`, `dist/`, `dev-dist/` ani
+`*.tsbuildinfo`. Doszedł `.gitattributes` normalizujący końce linii do LF —
+bez niego Render (Linux) widziałby inne bajty niż maszyna lokalna i diffy
+pokazywałyby zmiany w plikach, których nikt nie ruszał.
 
-Utwórz **puste** repozytorium na GitHubie (bez README, bez .gitignore — inaczej
-push się odbije). Potem, podstawiając swój login:
+## Krok 1 — wypchnij na GitHub
+
+Repozytorium `KonradPrywanie/APKA` musi istnieć i być **puste** — bez README
+i bez .gitignore, inaczej push się odbije.
 
 ```bash
-git remote add origin https://github.com/UZYTKOWNIK/fitplanner.git && git push -u origin main
+cd "C:\AI\Claude\FitPlanner" && git push -u origin main
 ```
 
-## Krok 3 — Render
+Przy pierwszym pushu Git poprosi o zalogowanie do GitHuba (okno przeglądarki
+albo token). Zdalne `origin` jest już skonfigurowane.
+
+## Krok 2 — Render
 
 1. [dashboard.render.com](https://dashboard.render.com) → **New** → **Blueprint**.
 2. Wskaż repozytorium. Render odczyta `render.yaml` i sam ustawi: serwis statyczny,
@@ -67,7 +78,7 @@ Bez blueprintu: **New → Static Site**, ręcznie `npm ci && npm run build` i `d
 a potem **koniecznie** reguła *Rewrite* `/*` → `/index.html` w zakładce
 Redirects/Rewrites. Bez niej wejście wprost na `/postepy` zwróci 404.
 
-## Krok 4 — instalacja na iPhonie
+## Krok 3 — instalacja na iPhonie
 
 1. Otwórz adres w **Safari** — na iOS tylko Safari instaluje PWA.
 2. **Udostępnij** → **Dodaj do ekranu głównego**.
