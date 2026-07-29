@@ -1,0 +1,66 @@
+# FitPlanner
+
+Osobisty trener i dietetyk jako PWA. Działa offline, dane trzyma lokalnie w IndexedDB.
+
+- **Plan implementacji:** [PLAN.md](PLAN.md)
+- **Stan realizacji:** [PROGRESS.md](PROGRESS.md)
+
+## Wymagania
+
+Node.js 20+ (LTS). Sprawdź: `node --version`.
+
+## Uruchomienie
+
+```bash
+npm install
+npm run dev
+```
+
+## Testy
+
+Testowana jest wyłącznie warstwa `src/domain/` — czysty TypeScript bez React i bez Dexie.
+To jedyne miejsce, gdzie błąd byłby cichy: kalkulacja kalorii i makro nie rzuci wyjątku,
+tylko po cichu poda złą liczbę.
+
+```bash
+npm test
+```
+
+## Struktura
+
+```
+src/
+├── domain/     # czysty TS — zero importów React i Dexie, w pełni testowalny
+│   ├── calc/   # BMI, BMR, TDEE, adaptacyjny TDEE, trend masy, makro
+│   ├── dates.ts
+│   └── types.ts
+├── db/         # Dexie: schemat, migracje, repozytoria
+├── data/       # produkty, przepisy, ćwiczenia
+├── features/   # UI per funkcja
+├── components/ # primitives UI
+├── app/        # shell i routing
+└── lib/        # etykiety, utils
+```
+
+## Zasady, które trzymają projekt w kupie
+
+1. **`domain/` nie importuje niczego z `db/`, `features/` ani `react`.**
+   Naruszenie tej zasady kończy testowalność silników.
+2. **Plan jest mutowalny, log jest append-only.**
+   Historia, statystyki i progresja czytają wyłącznie z logu. Regeneracja planu
+   nigdy nie rusza logu.
+3. **Dane użytkownika usuwamy tylko miękko** (`deletedAt`), klucze główne to UUID.
+   Bez tego późniejsza synchronizacja jest przepisaniem warstwy danych.
+4. **Granice bezpieczeństwa żyją w `domain/calc`, nie w UI.**
+   Podłogi kaloryczne i limit deficytu obowiązują też przy ręcznym nadpisaniu.
+5. **Zmiana schematu bazy = nowy blok `.version(n).stores(...)`.**
+   Nigdy nie edytujemy wersji już wydanej — użytkownicy mają ją w przeglądarce.
+
+## Świadome ograniczenia PWA
+
+- **Powiadomienia z harmonogramem są niewykonalne bez serwera.** `Notification Triggers API`
+  nie weszło do przeglądarek, a Web Push wymaga serwera z kluczami VAPID. Dlatego etap
+  powiadomień wypadł z v1.
+- **Local-first = zgubiony telefon to utrata historii.** Eksport/import bazy do JSON
+  (Faza 7) jest jedynym realnym zabezpieczeniem, nie funkcją opcjonalną.
+- **Brak Apple Health / Google Fit** — to API tylko dla aplikacji natywnych.

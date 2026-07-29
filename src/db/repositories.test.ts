@@ -1,0 +1,972 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { Profile, SetLog, StrengthPayload } from '@/domain/types'
+import { macros } from '@/domain/calc/macros'
+import { addDays, startOfIsoWeek } from '@/domain/dates'
+import { db } from './db'
+import { mealLogRepo, profileRepo, sessionLogRepo, weightRepo } from './repositories'
+import { applyWeekProgression, planRepo, resyncPlan } from './planRepo'
+import { dietRepo } from './dietRepo'
+import { shoppingRepo } from './shoppingRepo'
+
+const START = '2026-08-03' // poniedziałek
+const TARGETS = macros({ kcal: 2207, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
+
+function profileInput(patch: Partial<Profile> = {}) {
+  const base = {
+    name: 'Test',
+    birthYear: 1996,
+    sex: 'male' as const,
+    heightCm: 180,
+    startWeightKg: 80,
+    goal: 'cut' as const,
+    activityLevel: 'moderate' as const,
+    experience: 'intermediate' as const,
+    equipment: ['gym', 'dumbbells', 'home', 'running'] as Profile['equipment'],
+    availableDays: [1, 2, 4, 5] as Profile['availableDays'],
+    weeklySessionTarget: 4,
+    emphasis: 'balanced' as const,
+    sessionMinutes: 60,
+    diet: {
+      style: 'omnivore' as const,
+      allergens: [],
+      dislikedTags: [],
+      excludedProductIds: [],
+    },
+    cooking: { weekdayMinutes: 45, prepStyle: 'daily' as const },
+    injuries: [] as Profile['injuries'],
+    mealSplit: { breakfast: 0.25, lunch: 0.35, snack: 0.15, dinner: 0.25 },
+    kcalOverride: null,
+  }
+  return { ...base, ...patch }
+}
+
+async function seedProfile(patch: Partial<Profile> = {}): Promise<Profile> {
+  return profileRepo.save(profileInput(patch))
+}
+
+beforeEach(async () => {
+  await db.transaction(
+    'rw',
+    db.tables,
+    async () => {
+      for (const table of db.tables) await table.clear()
+    },
+  )
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Profil i pomiary
+// ════════════════════════════════════════════════════════════════════
+
+describe('profileRepo', () => {
+  it('zapisuje i odczytuje jeden profil', async () => {
+    const saved = await seedProfile()
+    const loaded = await profileRepo.get()
+    expect(loaded?.id).toBe(saved.id)
+    expect(loaded?.name).toBe('Test')
+  })
+
+  it('kolejny zapis aktualizuje ten sam rekord, nie tworzy drugiego', async () => {
+    const first = await seedProfile()
+    await profileRepo.save(profileInput({ name: 'Zmienione' }))
+    expect(await db.profiles.count()).toBe(1)
+    const loaded = await profileRepo.get()
+    expect(loaded?.id).toBe(first.id)
+    expect(loaded?.name).toBe('Zmienione')
+  })
+
+  it('patch podnosi updatedAt', async () => {
+    const saved = await seedProfile()
+    const patched = await profileRepo.patch({ goal: 'bulk' })
+    expect(patched).toBeDefined()
+    expect(patched?.goal).toBe('bulk')
+    expect((patched as Profile).updatedAt >= saved.updatedAt).toBe(true)
+  })
+})
+
+describe('weightRepo', () => {
+  it('trzyma jeden pomiar na dzień', async () => {
+    await weightRepo.upsert('2026-08-03', 80)
+    await weightRepo.upsert('2026-08-03', 79.5)
+    const all = await weightRepo.all()
+    expect(all).toHaveLength(1)
+    expect(all[0]?.weightKg).toBe(79.5)
+  })
+
+  it('sortuje po dacie', async () => {
+    await weightRepo.upsert('2026-08-05', 79)
+    await weightRepo.upsert('2026-08-03', 80)
+    expect((await weightRepo.all()).map((e) => e.date)).toEqual(['2026-08-03', '2026-08-05'])
+  })
+
+  it('usuwa miękko — rekord zostaje w bazie', async () => {
+    const entry = await weightRepo.upsert('2026-08-03', 80)
+    await weightRepo.softDelete(entry.id)
+    expect(await weightRepo.all()).toHaveLength(0)
+    expect(await db.weightEntries.count()).toBe(1)
+  })
+
+  it('po usunięciu można zapisać ten dzień ponownie', async () => {
+    const entry = await weightRepo.upsert('2026-08-03', 80)
+    await weightRepo.softDelete(entry.id)
+    await weightRepo.upsert('2026-08-03', 78)
+    const all = await weightRepo.all()
+    expect(all).toHaveLength(1)
+    expect(all[0]?.weightKg).toBe(78)
+  })
+
+  it('odrzuca niedodatnią wagę', async () => {
+    await expect(weightRepo.upsert('2026-08-03', 0)).rejects.toThrow(RangeError)
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Plan treningowy — niezmiennik rozdzielenia planu od logu
+// ════════════════════════════════════════════════════════════════════
+
+describe('planRepo', () => {
+  it('zapisuje plan i wszystkie sesje', async () => {
+    const profile = await seedProfile()
+    const result = await planRepo.generateAndSave(profile, START, { weeks: 12 })
+
+    expect(result.sessionCount).toBe(12 * 7)
+    expect(await db.plannedSessions.count()).toBe(12 * 7)
+    expect(result.plan.version).toBe(1)
+    expect(result.plan.status).toBe('active')
+  })
+
+  it('regeneracja archiwizuje poprzedni plan i podnosi wersję', async () => {
+    const profile = await seedProfile()
+    const first = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    const second = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+
+    expect(second.plan.version).toBe(2)
+    const active = await planRepo.active()
+    expect(active?.id).toBe(second.plan.id)
+
+    const archived = await db.trainingPlans.get(first.plan.id)
+    expect(archived?.status).toBe('archived')
+    expect(archived?.deletedAt).toBeNull()
+  })
+
+  it('KRYTYCZNE: regeneracja planu nie rusza zalogowanych treningów', async () => {
+    const profile = await seedProfile()
+    const first = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    const session = (await planRepo.sessionsForWeek(first.plan.id, 0)).find(
+      (s) => s.payload.kind === 'strength',
+    )
+    expect(session).toBeDefined()
+
+    await sessionLogRepo.record(
+      {
+        plannedSessionId: session!.id,
+        date: session!.date,
+        type: 'strength',
+        status: 'done',
+      },
+      [{ exerciseId: 'bench-press', setIndex: 0, reps: 8, weightKg: 80, rpe: 7 }],
+    )
+
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+
+    const logs = await sessionLogRepo.all()
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.plannedSessionId).toBe(session!.id)
+    expect(await sessionLogRepo.setsForSession(logs[0]!.id)).toHaveLength(1)
+  })
+
+  it('sessionsOnDate zwraca tylko sesje aktywnego planu', async () => {
+    const profile = await seedProfile()
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+
+    const sessions = await planRepo.sessionsOnDate(START)
+    const active = await planRepo.active()
+    expect(sessions.length).toBeGreaterThan(0)
+    expect(sessions.every((s) => s.planId === active?.id)).toBe(true)
+  })
+
+  it('nextSession pomija dni odpoczynku', async () => {
+    const profile = await seedProfile({ availableDays: [1, 4] })
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    // 2026-08-05 to środa — dzień wolny przy dniach [pon, czw].
+    const next = await planRepo.nextSession('2026-08-05')
+    expect(next?.type).not.toBe('rest')
+    expect(next?.date).toBe('2026-08-06')
+  })
+
+  it('weekIndexOf wskazuje tydzień planu dla daty', async () => {
+    const profile = await seedProfile()
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    expect(await planRepo.weekIndexOf(START)).toBe(0)
+    expect(await planRepo.weekIndexOf(addDays(START, 7))).toBe(1)
+    expect(await planRepo.weekIndexOf('2027-01-01')).toBeNull()
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Odnowienie planu — przeniesienie dorobku
+// ════════════════════════════════════════════════════════════════════
+
+describe('odnowienie planu', () => {
+  /** Loguje sesję siłową z zadanym ciężarem i zwraca użyte ćwiczenie. */
+  async function logStrength(planId: string, weightKg: number, date?: string) {
+    const week0 = await planRepo.sessionsForWeek(planId, 0)
+    const source = week0.find((s) => s.payload.kind === 'strength')
+    expect(source, 'plan nie zawiera sesji siłowej').toBeDefined()
+
+    const exercise = (source!.payload as StrengthPayload).exercises[0]!
+    await sessionLogRepo.record(
+      {
+        plannedSessionId: source!.id,
+        date: date ?? source!.date,
+        type: 'strength',
+        status: 'done',
+      },
+      exercise.sets.map((set, index) => ({
+        exerciseId: exercise.exerciseId,
+        setIndex: index,
+        reps: set.reps,
+        weightKg,
+        rpe: 7,
+      })),
+    )
+    return exercise.exerciseId
+  }
+
+  async function weightInPlan(planId: string, exerciseId: string): Promise<number | null | undefined> {
+    for (let week = 0; week < 4; week++) {
+      for (const session of await planRepo.sessionsForWeek(planId, week)) {
+        if (session.payload.kind !== 'strength') continue
+        const match = session.payload.exercises.find((e) => e.exerciseId === exerciseId)
+        if (match) return match.sets[0]?.weightKg
+      }
+    }
+    return undefined
+  }
+
+  it('KRYTYCZNE: regeneracja przenosi osiągnięte ciężary', async () => {
+    const profile = await seedProfile()
+    const first = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    expect(first.carriedLoadCount).toBe(0)
+    const exerciseId = await logStrength(first.plan.id, 90)
+
+    const second = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    expect(second.carriedLoadCount).toBe(1)
+    // Bez tego użytkownik po każdej regeneracji odgaduje ciężary od zera.
+    expect(await weightInPlan(second.plan.id, exerciseId)).toBe(90)
+  })
+
+  it('achievedLoads czyta aktualny ciężar roboczy z logu', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    const exerciseId = await logStrength(plan.id, 90)
+
+    const loads = await planRepo.achievedLoads()
+    expect(loads.get(exerciseId)).toBe(90)
+  })
+
+  it('wycofany log nie przenosi ciężaru', async () => {
+    const profile = await seedProfile()
+    const first = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    const exerciseId = await logStrength(first.plan.id, 90)
+
+    const logs = await sessionLogRepo.all()
+    await sessionLogRepo.undoLog(logs[0]!.id)
+
+    const second = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    expect(second.carriedLoadCount).toBe(0)
+    expect(await weightInPlan(second.plan.id, exerciseId)).toBeNull()
+  })
+
+  it('carryLoads: false pozwala świadomie zacząć od zera', async () => {
+    const profile = await seedProfile()
+    const first = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    const exerciseId = await logStrength(first.plan.id, 90)
+
+    const second = await planRepo.generateAndSave(profile, START, {
+      weeks: 4,
+      carryLoads: false,
+    })
+    expect(second.carriedLoadCount).toBe(0)
+    expect(await weightInPlan(second.plan.id, exerciseId)).toBeNull()
+  })
+
+  it('regeneracja w środku cyklu zachowuje pozycję w mezocyklu', async () => {
+    const profile = await seedProfile()
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+
+    // Dwa tygodnie później — użytkownik jest w tygodniu 2 (trzeci akumulacji).
+    const second = await planRepo.generateAndSave(profile, addDays(START, 14), { weeks: 4 })
+    expect(second.blockOffsetWeeks).toBe(2)
+
+    // Kolejny tydzień nowego planu ma być deloadem, nie trzecim akumulacji.
+    const week1 = await planRepo.sessionsForWeek(second.plan.id, 1)
+    expect(week1.every((s) => s.phase === 'deload')).toBe(true)
+  })
+
+  it('odnowienie po zakończeniu planu startuje od czystego rytmu', async () => {
+    const profile = await seedProfile()
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+
+    // Plan czterotygodniowy kończy się 2026-08-30; startujemy dzień później.
+    const second = await planRepo.generateAndSave(profile, addDays(START, 28), { weeks: 4 })
+    expect(second.blockOffsetWeeks).toBe(0)
+
+    const week0 = await planRepo.sessionsForWeek(second.plan.id, 0)
+    expect(week0.every((s) => s.phase === 'accumulation')).toBe(true)
+  })
+
+  it('preserveBlockPosition: false wyłącza zachowanie pozycji', async () => {
+    const profile = await seedProfile()
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    const second = await planRepo.generateAndSave(profile, addDays(START, 14), {
+      weeks: 4,
+      preserveBlockPosition: false,
+    })
+    expect(second.blockOffsetWeeks).toBe(0)
+  })
+
+  it('timeline rozpoznaje wyczerpany plan', async () => {
+    const profile = await seedProfile()
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+
+    expect((await planRepo.timeline(START))?.isFinished).toBe(false)
+    expect((await planRepo.timeline(addDays(START, 27)))?.isFinalWeek).toBe(true)
+    expect((await planRepo.timeline(addDays(START, 28)))?.isFinished).toBe(true)
+  })
+
+  it('timeline zwraca null, gdy nie ma planu', async () => {
+    expect(await planRepo.timeline(START)).toBeNull()
+  })
+
+  it('odnowienie nie rusza historii treningów', async () => {
+    const profile = await seedProfile()
+    const first = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    await logStrength(first.plan.id, 90)
+
+    await planRepo.generateAndSave(profile, addDays(START, 28), { weeks: 4 })
+
+    const logs = await sessionLogRepo.all()
+    expect(logs).toHaveLength(1)
+    expect(await sessionLogRepo.setsForSession(logs[0]!.id)).not.toHaveLength(0)
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Automatyczne dopasowanie po zmianie profilu
+// ════════════════════════════════════════════════════════════════════
+
+describe('resyncPlan', () => {
+  async function setupWithPlan() {
+    const profile = await seedProfile({ equipment: ['gym', 'dumbbells', 'home'] })
+    const { plan } = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    return { profile, plan }
+  }
+
+  it('przelicza sesje niewykonane pod nowe ustawienia', async () => {
+    const { plan } = await setupWithPlan()
+    const before = (await planRepo.sessionsForWeek(plan.id, 1)).map((s) => JSON.stringify(s.payload))
+
+    const changed = await profileRepo.patch({ injuries: ['knee', 'lowerBack', 'pelvicFloor'] })
+    const summary = await resyncPlan(changed as Profile, START)
+
+    expect(summary).not.toBeNull()
+    expect(summary?.updatedSessions).toBeGreaterThan(0)
+
+    const after = (await planRepo.sessionsForWeek(plan.id, 1)).map((s) => JSON.stringify(s.payload))
+    expect(after).not.toEqual(before)
+  })
+
+  it('KRYTYCZNE: nie rusza sesji, którą już zalogowano', async () => {
+    const { plan } = await setupWithPlan()
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+    const target = week0.find((s) => s.payload.kind === 'strength')
+    expect(target).toBeDefined()
+    const frozen = JSON.stringify(target!.payload)
+
+    await sessionLogRepo.record({
+      plannedSessionId: target!.id,
+      date: target!.date,
+      type: 'strength',
+      status: 'done',
+    })
+
+    const changed = await profileRepo.patch({ injuries: ['knee', 'lowerBack', 'pelvicFloor'] })
+    const summary = await resyncPlan(changed as Profile, START)
+
+    expect(summary?.keptLogged).toBeGreaterThanOrEqual(1)
+    const reloaded = await planRepo.byId(target!.id)
+    expect(JSON.stringify(reloaded?.payload)).toBe(frozen)
+  })
+
+  it('nie rusza sesji z przeszłości', async () => {
+    const { plan } = await setupWithPlan()
+    const week0 = (await planRepo.sessionsForWeek(plan.id, 0)).map((s) => JSON.stringify(s.payload))
+
+    const changed = await profileRepo.patch({ injuries: ['knee', 'lowerBack', 'pelvicFloor'] })
+    // Dopasowanie od trzeciego tygodnia — dwa pierwsze to przeszłość.
+    const summary = await resyncPlan(changed as Profile, addDays(START, 14))
+
+    expect(summary?.keptPast).toBeGreaterThan(0)
+    const after = (await planRepo.sessionsForWeek(plan.id, 0)).map((s) => JSON.stringify(s.payload))
+    expect(after).toEqual(week0)
+  })
+
+  it('zachowuje identyfikatory sesji, żeby logi nie straciły powiązania', async () => {
+    const { plan } = await setupWithPlan()
+    const idsBefore = (await planRepo.sessionsForWeek(plan.id, 1)).map((s) => s.id).sort()
+
+    const changed = await profileRepo.patch({ emphasis: 'lowerBody' })
+    await resyncPlan(changed as Profile, START)
+
+    const idsAfter = (await planRepo.sessionsForWeek(plan.id, 1)).map((s) => s.id).sort()
+    expect(idsAfter).toEqual(idsBefore)
+  })
+
+  it('nie tworzy nowej wersji planu', async () => {
+    const { plan } = await setupWithPlan()
+    const changed = await profileRepo.patch({ emphasis: 'upperBody' })
+    await resyncPlan(changed as Profile, START)
+
+    const active = await planRepo.active()
+    expect(active?.id).toBe(plan.id)
+    expect(active?.version).toBe(plan.version)
+    expect(await db.trainingPlans.count()).toBe(1)
+  })
+
+  it('zachowuje rytm bloków po dopasowaniu', async () => {
+    const profile = await seedProfile({ equipment: ['gym', 'dumbbells', 'home'] })
+    await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    // Regeneracja w tygodniu 2 zapisuje przesunięcie rytmu.
+    const second = await planRepo.generateAndSave(profile, addDays(START, 14), { weeks: 4 })
+    expect(second.blockOffsetWeeks).toBe(2)
+
+    const phasesBefore = (await planRepo.sessionsForWeek(second.plan.id, 1)).map((s) => s.phase)
+
+    const changed = await profileRepo.patch({ emphasis: 'lowerBody' })
+    await resyncPlan(changed as Profile, addDays(START, 14))
+
+    const phasesAfter = (await planRepo.sessionsForWeek(second.plan.id, 1)).map((s) => s.phase)
+    expect(phasesAfter).toEqual(phasesBefore)
+  })
+
+  it('zwraca null, gdy nie ma aktywnego planu', async () => {
+    const profile = await seedProfile()
+    expect(await resyncPlan(profile, START)).toBeNull()
+  })
+})
+
+describe('dietRepo.resyncFromDate', () => {
+  it('przelicza dni bez zalogowanych posiłków', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const before = (await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')
+
+    const changed = await profileRepo.patch({ kcalOverride: 1800 })
+    const leanerTargets = macros({ kcal: 1800, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
+    const result = await dietRepo.resyncFromDate(changed as Profile, START, leanerTargets)
+
+    expect(result.updatedDays.length).toBeGreaterThan(0)
+    const after = (await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')
+    expect(after).not.toBe(before)
+  })
+
+  it('KRYTYCZNE: pomija dni, na których cokolwiek zalogowano', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const meal = (await dietRepo.mealsOnDate(START))[0]
+    await mealLogRepo.logFromPlan(START, meal!.slot, meal!.id, meal!.computed)
+    const frozen = (await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')
+
+    const leanerTargets = macros({ kcal: 1800, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
+    const result = await dietRepo.resyncFromDate(profile, START, leanerTargets)
+
+    expect(result.keptLoggedDays).toContain(START)
+    expect(result.updatedDays).not.toContain(START)
+    // Zjedzonego obiadu nie da się zmienić.
+    expect((await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')).toBe(frozen)
+  })
+
+  it('nie rusza dni przed podaną datą', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const frozen = (await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')
+
+    const leanerTargets = macros({ kcal: 1800, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
+    const result = await dietRepo.resyncFromDate(profile, addDays(START, 3), leanerTargets)
+
+    expect(result.updatedDays).not.toContain(START)
+    expect((await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')).toBe(frozen)
+  })
+
+  it('raportuje tygodnie do przebudowy listy zakupów', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const leanerTargets = macros({ kcal: 1800, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
+    const result = await dietRepo.resyncFromDate(profile, START, leanerTargets)
+    expect(result.affectedWeeks).toContain(startOfIsoWeek(START))
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Pętla progresji — obciążenia z danych, nie z kalendarza
+// ════════════════════════════════════════════════════════════════════
+
+describe('applyWeekProgression', () => {
+  const BASE_WEIGHT = 80
+
+  async function setup() {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    const week0 = await planRepo.sessionsForWeek(plan.id, 0)
+    const source = week0.find((s) => s.payload.kind === 'strength')
+    expect(source, 'plan nie zawiera sesji siłowej w pierwszym tygodniu').toBeDefined()
+
+    const exercise = (source!.payload as StrengthPayload).exercises[0]!
+    return { plan, source: source!, exercise }
+  }
+
+  type SetShape = { reps: number; weightKg: number | null; rpe?: number }
+
+  async function logSession(
+    source: Awaited<ReturnType<typeof setup>>['source'],
+    exercise: Awaited<ReturnType<typeof setup>>['exercise'],
+    make: (plannedReps: number) => SetShape,
+  ) {
+    const sets: Omit<SetLog, 'id' | 'sessionLogId' | 'createdAt' | 'updatedAt' | 'deletedAt'>[] =
+      exercise.sets.map((set, index) => ({
+        exerciseId: exercise.exerciseId,
+        setIndex: index,
+        ...make(set.reps),
+      }))
+
+    return sessionLogRepo.record(
+      { plannedSessionId: source.id, date: source.date, type: 'strength', status: 'done' },
+      sets,
+    )
+  }
+
+  /** Ciężar tego samego ćwiczenia w kolejnym tygodniu. */
+  async function targetWeight(
+    planId: string,
+    dayOfWeek: number,
+    exerciseId: string,
+  ): Promise<number | null | undefined> {
+    const week1 = await planRepo.sessionsForWeek(planId, 1)
+    const target = week1.find((s) => s.dayOfWeek === dayOfWeek)
+    if (!target || target.payload.kind !== 'strength') return undefined
+    return target.payload.exercises.find((e) => e.exerciseId === exerciseId)?.sets[0]?.weightKg
+  }
+
+  it('pełne wykonanie przy niskim RPE dokłada obciążenie', async () => {
+    const { plan, source, exercise } = await setup()
+    await logSession(source, exercise, (reps) => ({ reps, weightKg: BASE_WEIGHT, rpe: 7 }))
+
+    const summary = await applyWeekProgression(plan.id, 1)
+    expect(summary.entries.some((e) => e.verdict === 'advance')).toBe(true)
+
+    const weight = await targetWeight(plan.id, source.dayOfWeek, exercise.exerciseId)
+    expect(weight).not.toBeNull()
+    expect(weight as number).toBeGreaterThan(BASE_WEIGHT)
+    expect((weight as number) % 2.5).toBe(0)
+  })
+
+  it('plan wykonany przy wysokim RPE zostawia obciążenie bez zmian', async () => {
+    const { plan, source, exercise } = await setup()
+    await logSession(source, exercise, (reps) => ({ reps, weightKg: BASE_WEIGHT, rpe: 9.5 }))
+
+    const summary = await applyWeekProgression(plan.id, 1)
+    expect(summary.entries.every((e) => e.verdict === 'hold')).toBe(true)
+    expect(await targetWeight(plan.id, source.dayOfWeek, exercise.exerciseId)).toBe(BASE_WEIGHT)
+  })
+
+  it('wyraźny niedobór powtórzeń cofa obciążenie', async () => {
+    const { plan, source, exercise } = await setup()
+    await logSession(source, exercise, (reps) => ({
+      reps: Math.max(1, reps - 3),
+      weightKg: BASE_WEIGHT,
+      rpe: 10,
+    }))
+
+    const summary = await applyWeekProgression(plan.id, 1)
+    expect(summary.entries.every((e) => e.verdict === 'regress')).toBe(true)
+    // 90% z 80 kg = 72 kg → zaokrąglone do kroku 2,5 kg
+    expect(await targetWeight(plan.id, source.dayOfWeek, exercise.exerciseId)).toBe(72.5)
+  })
+
+  it('nie zmienia tygodnia źródłowego', async () => {
+    const { plan, source, exercise } = await setup()
+    await logSession(source, exercise, (reps) => ({ reps, weightKg: BASE_WEIGHT, rpe: 7 }))
+    await applyWeekProgression(plan.id, 1)
+
+    const reloaded = await planRepo.byId(source.id)
+    const sets = (reloaded?.payload as StrengthPayload).exercises[0]?.sets
+    expect(sets?.[0]?.weightKg).toBe(exercise.sets[0]?.weightKg ?? null)
+  })
+
+  it('bez zalogowanej sesji nic nie zmienia', async () => {
+    const { plan, source, exercise } = await setup()
+    const summary = await applyWeekProgression(plan.id, 1)
+    expect(summary.entries).toHaveLength(0)
+    expect(summary.updatedSessions).toBe(0)
+    expect(await targetWeight(plan.id, source.dayOfWeek, exercise.exerciseId)).toBeNull()
+  })
+
+  it('pierwszy tydzień nie ma z czego progresować', async () => {
+    const { plan } = await setup()
+    const summary = await applyWeekProgression(plan.id, 0)
+    expect(summary.entries).toHaveLength(0)
+    expect(summary.updatedSessions).toBe(0)
+  })
+
+  it('wycofany log jest ignorowany', async () => {
+    const { plan, source, exercise } = await setup()
+    const log = await logSession(source, exercise, (reps) => ({
+      reps,
+      weightKg: BASE_WEIGHT,
+      rpe: 7,
+    }))
+    await sessionLogRepo.undoLog(log.id)
+
+    const summary = await applyWeekProgression(plan.id, 1)
+    expect(summary.entries).toHaveLength(0)
+    expect(await targetWeight(plan.id, source.dayOfWeek, exercise.exerciseId)).toBeNull()
+  })
+
+  it('jest idempotentna dla tych samych danych', async () => {
+    const { plan, source, exercise } = await setup()
+    await logSession(source, exercise, (reps) => ({ reps, weightKg: BASE_WEIGHT, rpe: 7 }))
+
+    await applyWeekProgression(plan.id, 1)
+    const first = await targetWeight(plan.id, source.dayOfWeek, exercise.exerciseId)
+    await applyWeekProgression(plan.id, 1)
+    const second = await targetWeight(plan.id, source.dayOfWeek, exercise.exerciseId)
+
+    // Progresja liczy się ze ZALOGOWANEGO tygodnia, nie z bieżącego stanu
+    // tygodnia docelowego — powtórne wywołanie nie może kumulować przyrostu.
+    expect(second).toBe(first)
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Jadłospis
+// ════════════════════════════════════════════════════════════════════
+
+describe('dietRepo', () => {
+  it('zapisuje 28 posiłków na tydzień', async () => {
+    const profile = await seedProfile()
+    const result = await dietRepo.generateWeek(profile, START, TARGETS)
+    expect(result.saved).toBe(28)
+    expect(result.failedDates).toEqual([])
+    expect(await dietRepo.mealsOnDate(START)).toHaveLength(4)
+  })
+
+  it('każdy posiłek ma zamrożone gramatury i makro', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    for (const meal of await dietRepo.mealsOnDate(START)) {
+      expect(meal.ingredients.length).toBeGreaterThan(0)
+      expect(meal.computed.kcal).toBeGreaterThan(0)
+      for (const ing of meal.ingredients) expect(ing.grams).toBeGreaterThan(0)
+    }
+  })
+
+  it('regeneracja tygodnia usuwa poprzednie posiłki miękko', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    await dietRepo.generateWeek(profile, START, TARGETS)
+
+    expect(await dietRepo.mealsForWeek(START)).toHaveLength(28)
+    expect(await db.plannedMeals.count()).toBe(56) // 28 aktywnych + 28 usuniętych
+  })
+
+  it('mealsForWeek nie łapie posiłków z innego tygodnia', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    await dietRepo.generateWeek(profile, addDays(START, 7), TARGETS)
+
+    expect(await dietRepo.mealsForWeek(START)).toHaveLength(28)
+    expect(await dietRepo.mealsForWeek(addDays(START, 7))).toHaveLength(28)
+  })
+
+  it('zamiennik podmienia posiłek zachowując slot i datę', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+
+    const before = (await dietRepo.mealsOnDate(START)).find((m) => m.slot === 'lunch')
+    expect(before).toBeDefined()
+
+    const options = await dietRepo.substitutesFor(profile, START, 'lunch', TARGETS)
+    expect(options.length).toBeGreaterThan(0)
+
+    const updated = await dietRepo.replaceMeal(before!.id, options[0]!)
+    expect(updated?.slot).toBe('lunch')
+    expect(updated?.date).toBe(START)
+    expect(updated?.recipeId).toBe(options[0]!.recipeId)
+    expect(updated?.recipeId).not.toBe(before!.recipeId)
+    expect(updated?.ingredients).toEqual(options[0]!.ingredients)
+  })
+
+  it('można wygenerować jadłospis na następny tydzień, nie tylko bieżący', async () => {
+    const profile = await seedProfile()
+    const nextWeek = addDays(START, 7)
+
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    await dietRepo.generateWeek(profile, nextWeek, TARGETS)
+
+    expect(await dietRepo.hasWeek(START)).toBe(true)
+    expect(await dietRepo.hasWeek(nextWeek)).toBe(true)
+    // Tygodnie muszą się różnić, inaczej „następny tydzień" byłby kopią.
+    const thisWeek = (await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')
+    const other = (await dietRepo.mealsOnDate(nextWeek)).map((m) => m.recipeId).join('|')
+    expect(other).not.toBe(thisWeek)
+  })
+
+  it('KRYTYCZNE: lista zakupów nadąża za zamianą posiłku', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const before = await shoppingRepo.build(START)
+
+    const meal = (await dietRepo.mealsOnDate(START)).find((m) => m.slot === 'lunch')
+    const options = await dietRepo.substitutesFor(profile, START, 'lunch', TARGETS)
+    expect(options.length).toBeGreaterThan(0)
+
+    await dietRepo.replaceMeal(meal!.id, options[0]!)
+    const after = await shoppingRepo.build(START)
+
+    // Ta sama lista (to samo id), ale zawartość odpowiada nowemu jadłospisowi.
+    expect(after.id).toBe(before.id)
+    const signature = (list: typeof after) =>
+      [...list.items, ...list.pantryItems]
+        .map((i) => `${i.productId}:${i.totalG}`)
+        .sort()
+        .join('|')
+    expect(signature(after)).not.toBe(signature(before))
+
+    // I zgadza się co do grama z tym, co jest w zapisanych posiłkach.
+    const expected = new Map<string, number>()
+    for (const m of await dietRepo.mealsForWeek(START)) {
+      for (const ing of m.ingredients) {
+        expected.set(ing.productId, (expected.get(ing.productId) ?? 0) + ing.grams)
+      }
+    }
+    for (const item of [...after.items, ...after.pantryItems]) {
+      expect(item.totalG, item.productId).toBe(Math.round(expected.get(item.productId) as number))
+    }
+  })
+
+  it('raportuje dni bez rozwiązania zamiast rzucać wyjątkiem', async () => {
+    // Wegańskie śniadania i przekąski opierają się na chlebie i tofu.
+    const profile = await seedProfile({
+      diet: {
+        style: 'vegan',
+        allergens: ['gluten', 'soy'],
+        dislikedTags: [],
+        excludedProductIds: [],
+      },
+    })
+    const result = await dietRepo.generateWeek(profile, START, TARGETS)
+    expect(result.saved).toBe(0)
+    expect(result.failedDates).toHaveLength(7)
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Log posiłków
+// ════════════════════════════════════════════════════════════════════
+
+describe('mealLogRepo', () => {
+  it('loguje posiłek z planu z jego makro', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const meal = (await dietRepo.mealsOnDate(START))[0]!
+
+    await mealLogRepo.logFromPlan(START, meal.slot, meal.id, meal.computed)
+    const logs = await mealLogRepo.byDate(START)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.source).toBe('plan')
+    expect(logs[0]?.plannedMealId).toBe(meal.id)
+    expect(logs[0]?.macros).toEqual(meal.computed)
+  })
+
+  it('loguje odstępstwo od planu jako wpis ręczny', async () => {
+    await mealLogRepo.logManual(START, 'snack', 'pizza', {
+      kcal: 900,
+      proteinG: 35,
+      fatG: 40,
+      carbsG: 95,
+    })
+    const logs = await mealLogRepo.byDate(START)
+    expect(logs[0]?.source).toBe('manual')
+    expect(logs[0]?.label).toBe('pizza')
+    expect(logs[0]?.plannedMealId).toBeNull()
+  })
+
+  it('sumuje spożycie z planu i z odstępstw razem', async () => {
+    await mealLogRepo.logManual(START, 'breakfast', 'a', {
+      kcal: 400,
+      proteinG: 20,
+      fatG: 10,
+      carbsG: 50,
+    })
+    await mealLogRepo.logManual(START, 'lunch', 'b', {
+      kcal: 600,
+      proteinG: 30,
+      fatG: 20,
+      carbsG: 60,
+    })
+    const consumed = await mealLogRepo.consumedOn(START)
+    expect(consumed.kcal).toBe(1000)
+    expect(consumed.proteinG).toBe(50)
+  })
+
+  it('dailyIntake agreguje po dniach i sortuje — wejście adaptacyjnego TDEE', async () => {
+    await mealLogRepo.logManual('2026-08-04', 'lunch', 'b', {
+      kcal: 600,
+      proteinG: 0,
+      fatG: 0,
+      carbsG: 0,
+    })
+    await mealLogRepo.logManual('2026-08-03', 'lunch', 'a', {
+      kcal: 500,
+      proteinG: 0,
+      fatG: 0,
+      carbsG: 0,
+    })
+    await mealLogRepo.logManual('2026-08-03', 'dinner', 'c', {
+      kcal: 700,
+      proteinG: 0,
+      fatG: 0,
+      carbsG: 0,
+    })
+
+    expect(await mealLogRepo.dailyIntake()).toEqual([
+      { date: '2026-08-03', kcal: 1200 },
+      { date: '2026-08-04', kcal: 600 },
+    ])
+  })
+
+  it('usunięty log nie wlicza się do spożycia, ale zostaje w bazie', async () => {
+    const log = await mealLogRepo.logManual(START, 'snack', 'x', {
+      kcal: 300,
+      proteinG: 0,
+      fatG: 0,
+      carbsG: 0,
+    })
+    await mealLogRepo.softDelete(log.id)
+    expect((await mealLogRepo.consumedOn(START)).kcal).toBe(0)
+    expect(await db.mealLogs.count()).toBe(1)
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Log treningów
+// ════════════════════════════════════════════════════════════════════
+
+describe('sessionLogRepo', () => {
+  it('zapisuje serie per seria, nie per ćwiczenie', async () => {
+    const log = await sessionLogRepo.record(
+      { plannedSessionId: null, date: START, type: 'strength', status: 'done' },
+      [
+        { exerciseId: 'bench-press', setIndex: 0, reps: 8, weightKg: 80, rpe: 7 },
+        { exerciseId: 'bench-press', setIndex: 1, reps: 8, weightKg: 80, rpe: 8 },
+        { exerciseId: 'bench-press', setIndex: 2, reps: 7, weightKg: 80, rpe: 9 },
+      ],
+    )
+    const sets = await sessionLogRepo.setsForSession(log.id)
+    expect(sets).toHaveLength(3)
+    expect(sets.map((s) => s.setIndex).sort()).toEqual([0, 1, 2])
+    expect(sets.find((s) => s.setIndex === 2)?.reps).toBe(7)
+  })
+
+  it('zapisuje sesję cardio wraz z pomiarem dystansu', async () => {
+    const log = await sessionLogRepo.recordCardio(
+      { plannedSessionId: null, date: START, type: 'run', status: 'done', durationMin: 32 },
+      { distanceM: 6200, durationSec: 1920, avgHr: 152 },
+    )
+    const cardio = await sessionLogRepo.cardioForSession(log.id)
+    expect(cardio?.distanceM).toBe(6200)
+    expect(cardio?.avgHr).toBe(152)
+  })
+
+  it('markStatus tworzy log, a powtórne wywołanie go aktualizuje', async () => {
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+    const session = (await planRepo.sessionsForWeek(plan.id, 0)).find((s) => s.type !== 'rest')!
+
+    await sessionLogRepo.markStatus(session.id, session.date, session.type, 'skipped')
+    await sessionLogRepo.markStatus(session.id, session.date, session.type, 'done')
+
+    const logs = await sessionLogRepo.byDate(session.date)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]?.status).toBe('done')
+  })
+
+  it('undoLog wycofuje wpis wraz z seriami, ale nic nie kasuje twardo', async () => {
+    const log = await sessionLogRepo.record(
+      { plannedSessionId: null, date: START, type: 'strength', status: 'done' },
+      [{ exerciseId: 'bench-press', setIndex: 0, reps: 8, weightKg: 80 }],
+    )
+    await sessionLogRepo.undoLog(log.id)
+
+    expect(await sessionLogRepo.byDate(START)).toHaveLength(0)
+    expect(await sessionLogRepo.setsForSession(log.id)).toHaveLength(0)
+    expect(await db.sessionLogs.count()).toBe(1)
+    expect(await db.setLogs.count()).toBe(1)
+  })
+})
+
+// ════════════════════════════════════════════════════════════════════
+//  Lista zakupów
+// ════════════════════════════════════════════════════════════════════
+
+describe('shoppingRepo', () => {
+  it('buduje listę z zapisanego jadłospisu', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const list = await shoppingRepo.build(START)
+
+    expect(list.weekStart).toBe(startOfIsoWeek(START))
+    expect(list.items.length).toBeGreaterThan(0)
+    expect(list.pantryItems.length).toBeGreaterThan(0)
+    expect(list.items.every((i) => i.totalG > 0)).toBe(true)
+  })
+
+  it('przebudowa zachowuje odhaczone pozycje', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const list = await shoppingRepo.build(START)
+    const target = list.items[0]!
+
+    await shoppingRepo.toggleItem(list.id, target.productId, true)
+    const rebuilt = await shoppingRepo.build(START)
+
+    expect(rebuilt.id).toBe(list.id)
+    expect(rebuilt.items.find((i) => i.productId === target.productId)?.checked).toBe(true)
+  })
+
+  it('odznaczenie wszystkiego czyści stan', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const list = await shoppingRepo.build(START)
+    await shoppingRepo.toggleItem(list.id, list.items[0]!.productId, true)
+    await shoppingRepo.clearChecks(list.id)
+
+    const after = await shoppingRepo.forWeek(START)
+    expect(after?.items.every((i) => !i.checked)).toBe(true)
+  })
+
+  it('ensure nie buduje listy, gdy nie ma jadłospisu', async () => {
+    expect(await shoppingRepo.ensure(START)).toBeUndefined()
+  })
+
+  it('ensure buduje listę raz i potem ją zwraca', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const first = await shoppingRepo.ensure(START)
+    const second = await shoppingRepo.ensure(START)
+    expect(first?.id).toBe(second?.id)
+    expect(await db.shoppingLists.count()).toBe(1)
+  })
+})

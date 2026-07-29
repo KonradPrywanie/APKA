@@ -1,0 +1,467 @@
+import { useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import type { Profile } from '@/domain/types'
+import { weightTrend } from '@/domain/calc'
+import {
+  adherence,
+  dailyKcal,
+  weeklyDistance,
+  weeklyVolume,
+  withinRange,
+  type RangeDays,
+} from '@/domain/stats/aggregate'
+import { startOfIsoWeek, todayIso } from '@/domain/dates'
+import { mealLogRepo, sessionLogRepo, weightRepo } from '@/db/repositories'
+import { planRepo } from '@/db/planRepo'
+import { pl, signed } from '@/lib/format'
+import { Card, SectionTitle, Spinner, Stat } from '@/components/ui'
+import { Screen, ScreenHeader } from '@/app/AppShell'
+import { useTargets } from '../shared/useTargets'
+import { ChartCard, ChartTooltip, type TooltipRow } from './ChartCard'
+import { AXIS_PROPS, CHART, formatThousands, shortDate } from './chartTheme'
+
+const RANGES: { value: RangeDays; label: string }[] = [
+  { value: 7, label: '7 dni' },
+  { value: 30, label: '30 dni' },
+  { value: null, label: 'wszystko' },
+]
+
+/** Wysokość obejmuje pasmo osi X — inaczej karta dostaje własny scroll. */
+const CHART_HEIGHT = 200
+
+export function StatsScreen({ profile }: { profile: Profile }) {
+  const today = todayIso()
+  // Jeden filtr nad wszystkim, co obejmuje — nie po jednym na wykres.
+  const [range, setRange] = useState<RangeDays>(30)
+  const targetsState = useTargets(profile)
+
+  const data = useLiveQuery(async () => {
+    const [entries, logs, cardio, intake, plan] = await Promise.all([
+      weightRepo.all(),
+      sessionLogRepo.all(),
+      sessionLogRepo.allCardio(),
+      mealLogRepo.dailyIntake(),
+      planRepo.active(),
+    ])
+
+    const sets = (
+      await Promise.all(logs.map((log) => sessionLogRepo.setsForSession(log.id)))
+    ).flat()
+
+    const mealLogs = (
+      await Promise.all(intake.map((day) => mealLogRepo.byDate(day.date)))
+    ).flat()
+
+    // Fazę deloadu zna plan, nie log — zbieramy tygodnie z planu.
+    const deloadWeekStarts = new Set<string>()
+    if (plan) {
+      for (let week = 0; week < plan.weeks; week++) {
+        const sessions = await planRepo.sessionsForWeek(plan.id, week)
+        const first = sessions[0]
+        if (first?.phase === 'deload') deloadWeekStarts.add(startOfIsoWeek(first.date))
+      }
+    }
+
+    return { entries, logs, cardio, sets, mealLogs, deloadWeekStarts }
+  }, [])
+
+  if (!data || !targetsState) return <Spinner />
+
+  const entries = withinRange(data.entries, today, range)
+  const logs = withinRange(data.logs, today, range)
+  const mealLogs = withinRange(data.mealLogs, today, range)
+
+  const trend = weightTrend(entries)
+  const volume = weeklyVolume(logs, data.sets, data.deloadWeekStarts)
+  const distance = weeklyDistance(logs, data.cardio)
+  const kcal = dailyKcal(mealLogs)
+  const plan = adherence(logs)
+
+  const trendKg = trend.at(-1)?.trendKg ?? null
+  const firstTrendKg = trend[0]?.trendKg ?? null
+  const trendChange = trendKg !== null && firstTrendKg !== null ? trendKg - firstTrendKg : null
+
+  return (
+    <Screen>
+      <ScreenHeader
+        title="Postępy"
+        subtitle="Wszystko liczone z tego, co zalogowałeś — nie z planu."
+      />
+
+      <div className="flex gap-1.5 print:hidden">
+        {RANGES.map((option) => {
+          const active = option.value === range
+          return (
+            <button
+              key={option.label}
+              type="button"
+              onClick={() => setRange(option.value)}
+              className={`min-h-11 flex-1 rounded-xl border px-2 text-sm transition-colors ${
+                active
+                  ? 'border-[var(--color-accent)] bg-[var(--color-accent-strong)]/15 font-semibold'
+                  : 'border-[var(--color-border)] bg-[var(--color-surface-2)]'
+              }`}
+            >
+              {option.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Kilka liczb nagłówkowych to rząd kafli, nie wykres. */}
+      <Card>
+        <SectionTitle hint="Statusy sesji zalogowanych w wybranym zakresie.">
+          Realizacja planu
+        </SectionTitle>
+        {plan.logged === 0 ? (
+          <p className="text-sm text-[var(--color-text-dim)]">
+            Brak zalogowanych treningów w tym zakresie.
+          </p>
+        ) : (
+          <>
+            <div className="grid grid-cols-3 gap-2">
+              <StatusTile label="Wykonane" value={plan.done} color={CHART.status.done} />
+              <StatusTile label="Częściowo" value={plan.partial} color={CHART.status.partial} />
+              <StatusTile label="Pominięte" value={plan.skipped} color={CHART.status.skipped} />
+            </div>
+            <p className="mt-3 text-sm text-[var(--color-text-dim)]">
+              {plan.donePct}% sesji wykonanych w pełni ({plan.logged} zalogowanych).
+            </p>
+          </>
+        )}
+      </Card>
+
+      {/* ── Masa: jedna seria jest tematem, druga kontekstem ── */}
+      <ChartCard
+        title="Masa ciała"
+        hint="Linia to trend, punkty to pojedyncze pomiary. Decyzje opierają się na trendzie — dobowe wahania nawodnienia to ±1,5 kg."
+        isEmpty={trend.length === 0}
+        emptyMessage="Brak pomiarów w tym zakresie. Wagę zapiszesz na ekranie Dziś."
+        legend={[
+          { label: 'Trend', color: CHART.series1, shape: 'line' },
+          { label: 'Pomiar', color: CHART.context },
+        ]}
+        table={{
+          headers: ['Data', 'Masa [kg]', 'Trend [kg]'],
+          rows: trend.map((point) => [point.date, pl(point.weightKg), pl(point.trendKg, 2)]),
+        }}
+      >
+        <div className="grid grid-cols-2 gap-2">
+          <Stat label="Trend teraz" value={trendKg ?? '—'} unit={trendKg ? 'kg' : undefined} />
+          <Stat
+            label="Zmiana w zakresie"
+            value={trendChange !== null ? signed(trendChange, 2) : '—'}
+            unit={trendChange !== null ? 'kg' : undefined}
+          />
+        </div>
+        <div className="mt-3" style={{ height: CHART_HEIGHT }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={trend} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
+              <CartesianGrid stroke={CHART.grid} strokeDasharray="0" vertical={false} />
+              <XAxis dataKey="date" tickFormatter={shortDate} {...AXIS_PROPS} />
+              {/* Masa nie zaczyna się od zera — obcięta oś jest tu poprawna. */}
+              <YAxis domain={['dataMin - 1', 'dataMax + 1']} width={44} {...AXIS_PROPS} />
+              <Tooltip
+                cursor={{ stroke: CHART.grid }}
+                content={({ active, payload, label }) =>
+                  active && payload?.length ? (
+                    <ChartTooltip
+                      title={String(label)}
+                      rows={[
+                        {
+                          label: 'Trend',
+                          value: `${pl(Number(payload.find((p) => p.dataKey === 'trendKg')?.value ?? 0), 2)} kg`,
+                          color: CHART.series1,
+                        },
+                        {
+                          label: 'Pomiar',
+                          value: `${pl(Number(payload.find((p) => p.dataKey === 'weightKg')?.value ?? 0))} kg`,
+                          color: CHART.context,
+                        },
+                      ]}
+                    />
+                  ) : null
+                }
+              />
+              <Line
+                type="monotone"
+                dataKey="weightKg"
+                stroke="none"
+                strokeWidth={0}
+                dot={{ r: 4, fill: CHART.context, stroke: CHART.surface, strokeWidth: 2 }}
+                activeDot={{ r: 5, fill: CHART.context, stroke: CHART.surface, strokeWidth: 2 }}
+                isAnimationActive={false}
+              />
+              <Line
+                type="monotone"
+                dataKey="trendKg"
+                stroke={CHART.series1}
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                dot={false}
+                activeDot={{ r: 5, fill: CHART.series1, stroke: CHART.surface, strokeWidth: 2 }}
+                isAnimationActive={false}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </ChartCard>
+
+      {/* ── Objętość: jedna seria, deload wyróżniony szarym ── */}
+      <ChartCard
+        title="Objętość treningowa"
+        hint="Suma ciężar × powtórzenia w tygodniu. Tygodnie deloadu są szare — jeśli periodyzacja działa, widać na nich wyraźny spadek."
+        isEmpty={volume.length === 0}
+        emptyMessage="Brak zalogowanych serii w tym zakresie."
+        legend={[
+          { label: 'Akumulacja', color: CHART.series1 },
+          { label: 'Deload', color: CHART.context },
+        ]}
+        table={{
+          headers: ['Tydzień', 'Objętość [kg]', 'Serie', 'Sesje', 'Faza'],
+          rows: volume.map((week) => [
+            week.weekStart,
+            formatThousands(week.volumeKg),
+            week.sets,
+            week.sessions,
+            week.isDeload ? 'deload' : 'akumulacja',
+          ]),
+        }}
+      >
+        <div style={{ height: CHART_HEIGHT }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={volume}
+              margin={{ top: 8, right: 8, bottom: 0, left: -12 }}
+              barCategoryGap="20%"
+            >
+              <CartesianGrid stroke={CHART.grid} strokeDasharray="0" vertical={false} />
+              <XAxis dataKey="weekStart" tickFormatter={shortDate} {...AXIS_PROPS} />
+              <YAxis width={44} tickFormatter={formatThousands} {...AXIS_PROPS} />
+              <Tooltip
+                cursor={{ fill: 'rgba(255,255,255,0.04)' }}
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null
+                  const point = payload[0]?.payload as (typeof volume)[number] | undefined
+                  if (!point) return null
+                  const rows: TooltipRow[] = [
+                    {
+                      label: 'Objętość',
+                      value: `${formatThousands(point.volumeKg)} kg`,
+                      color: point.isDeload ? CHART.context : CHART.series1,
+                    },
+                    { label: 'Serie', value: String(point.sets) },
+                    { label: 'Sesje', value: String(point.sessions) },
+                  ]
+                  return (
+                    <ChartTooltip
+                      title={`Tydzień od ${point.weekStart}${point.isDeload ? ' · deload' : ''}`}
+                      rows={rows}
+                    />
+                  )
+                }}
+              />
+              <Bar dataKey="volumeKg" radius={[4, 4, 0, 0]} maxBarSize={24} isAnimationActive={false}>
+                {volume.map((week) => (
+                  <Cell
+                    key={week.weekStart}
+                    fill={week.isDeload ? CHART.context : CHART.series1}
+                  />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </ChartCard>
+
+      {/* ── Kalorie: część-do-całości + linia celu ── */}
+      <ChartCard
+        title="Kalorie"
+        hint={`Dni bez wpisu są pomijane, nie zerowane. Linia to cel: ${targetsState.targets.kcal} kcal.`}
+        isEmpty={kcal.length === 0}
+        emptyMessage="Brak zalogowanych posiłków w tym zakresie."
+        legend={[
+          { label: 'Z planu', color: CHART.series1 },
+          { label: 'Poza planem', color: CHART.series2 },
+        ]}
+        table={{
+          headers: ['Data', 'Z planu', 'Poza planem', 'Razem'],
+          rows: kcal.map((day) => [day.date, day.fromPlan, day.manual, day.total]),
+        }}
+      >
+        <div style={{ height: CHART_HEIGHT }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={kcal}
+              margin={{ top: 8, right: 8, bottom: 0, left: -12 }}
+              barCategoryGap="20%"
+            >
+              <CartesianGrid stroke={CHART.grid} strokeDasharray="0" vertical={false} />
+              <XAxis dataKey="date" tickFormatter={shortDate} {...AXIS_PROPS} />
+              <YAxis width={44} tickFormatter={formatThousands} {...AXIS_PROPS} />
+              <Tooltip
+                cursor={{ fill: 'rgba(255,255,255,0.04)' }}
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null
+                  const point = payload[0]?.payload as (typeof kcal)[number] | undefined
+                  if (!point) return null
+                  return (
+                    <ChartTooltip
+                      title={point.date}
+                      rows={[
+                        { label: 'Z planu', value: `${point.fromPlan} kcal`, color: CHART.series1 },
+                        {
+                          label: 'Poza planem',
+                          value: `${point.manual} kcal`,
+                          color: CHART.series2,
+                        },
+                        { label: 'Razem', value: `${point.total} kcal` },
+                      ]}
+                    />
+                  )
+                }}
+              />
+              <ReferenceLine
+                y={targetsState.targets.kcal}
+                stroke={CHART.grid}
+                strokeWidth={1}
+                ifOverflow="extendDomain"
+              />
+              {/* Obrys w kolorze tła to przerwa między segmentami, nie ramka. */}
+              <Bar
+                dataKey="fromPlan"
+                stackId="kcal"
+                fill={CHART.series1}
+                stroke={CHART.surface}
+                strokeWidth={2}
+                maxBarSize={24}
+                isAnimationActive={false}
+              />
+              <Bar
+                dataKey="manual"
+                stackId="kcal"
+                fill={CHART.series2}
+                stroke={CHART.surface}
+                strokeWidth={2}
+                radius={[4, 4, 0, 0]}
+                maxBarSize={24}
+                isAnimationActive={false}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </ChartCard>
+
+      {/* ── Dystanse: dwie serie obok siebie, nie w stosie ── */}
+      <ChartCard
+        title="Dystanse"
+        hint="Obok siebie, nie w stosie — suma kilometrów biegu i metrów pływania nie jest sensowną liczbą."
+        isEmpty={distance.length === 0}
+        emptyMessage="Brak zalogowanych sesji cardio w tym zakresie."
+        legend={[
+          { label: 'Bieganie', color: CHART.series1 },
+          { label: 'Pływanie', color: CHART.series2 },
+        ]}
+        table={{
+          headers: ['Tydzień', 'Bieganie [m]', 'Pływanie [m]'],
+          rows: distance.map((week) => [
+            week.weekStart,
+            formatThousands(week.runM),
+            formatThousands(week.swimM),
+          ]),
+        }}
+      >
+        <div style={{ height: CHART_HEIGHT }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={distance}
+              margin={{ top: 8, right: 8, bottom: 0, left: -12 }}
+              barCategoryGap="20%"
+              barGap={2}
+            >
+              <CartesianGrid stroke={CHART.grid} strokeDasharray="0" vertical={false} />
+              <XAxis dataKey="weekStart" tickFormatter={shortDate} {...AXIS_PROPS} />
+              <YAxis width={44} tickFormatter={formatThousands} {...AXIS_PROPS} />
+              <Tooltip
+                cursor={{ fill: 'rgba(255,255,255,0.04)' }}
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null
+                  const point = payload[0]?.payload as (typeof distance)[number] | undefined
+                  if (!point) return null
+                  return (
+                    <ChartTooltip
+                      title={`Tydzień od ${point.weekStart}`}
+                      rows={[
+                        {
+                          label: 'Bieganie',
+                          value: `${formatThousands(point.runM)} m`,
+                          color: CHART.series1,
+                        },
+                        {
+                          label: 'Pływanie',
+                          value: `${formatThousands(point.swimM)} m`,
+                          color: CHART.series2,
+                        },
+                      ]}
+                    />
+                  )
+                }}
+              />
+              <Bar
+                dataKey="runM"
+                fill={CHART.series1}
+                radius={[4, 4, 0, 0]}
+                maxBarSize={24}
+                isAnimationActive={false}
+              />
+              <Bar
+                dataKey="swimM"
+                fill={CHART.series2}
+                radius={[4, 4, 0, 0]}
+                maxBarSize={24}
+                isAnimationActive={false}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </ChartCard>
+    </Screen>
+  )
+}
+
+/**
+ * Kafel statusu.
+ *
+ * Kolor statusu nigdy nie występuje sam — zawsze z etykietą tekstową.
+ * Paleta statusów jest stała i nietematyzowana, więc nie przechodzi
+ * wszystkich kontroli palet kategorialnych (patrz `chartTheme.ts`).
+ */
+function StatusTile({ label, value, color }: { label: string; value: number; color: string }) {
+  return (
+    <div className="rounded-xl bg-[var(--color-surface-2)] p-3">
+      <div className="flex items-center gap-1.5">
+        <span
+          aria-hidden
+          className="inline-block h-2 w-2 shrink-0 rounded-full"
+          style={{ background: color }}
+        />
+        <span className="text-xs text-[var(--color-text-dim)]">{label}</span>
+      </div>
+      <p className="mt-1 text-2xl font-semibold">{value}</p>
+    </div>
+  )
+}

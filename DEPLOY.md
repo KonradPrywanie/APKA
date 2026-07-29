@@ -1,0 +1,143 @@
+# Wdrożenie na Render i aktualizacje
+
+Render nadaje się tu dobrze. FitPlanner jest aplikacją **statyczną** — cała logika
+działa w przeglądarce, dane siedzą w IndexedDB, nie ma backendu ani bazy po stronie
+serwera. Wystarczy serwis *Static Site*: **bezpłatny** i, co najważniejsze, **po HTTPS**.
+
+HTTPS jest warunkiem koniecznym, nie wygodą: bez niego przeglądarka nie zarejestruje
+service workera, więc na iPhonie nie zadziała ani tryb offline, ani instalacja PWA na
+ekranie głównym. Dev server po LAN pokaże układ, ale tych dwóch rzeczy nie sprawdzi.
+
+**Stan przygotowania** (sprawdzone 2026-07-29):
+
+| | |
+|---|---|
+| `render.yaml` | ✅ gotowy blueprint |
+| `package-lock.json` spójny z `package.json` | ✅ `npm ci` przejdzie |
+| Binarki dla Linuksa w lockfile | ✅ esbuild, rollup, tailwind-oxide, lightningcss |
+| Sekrety w repozytorium | ✅ brak — aplikacja nie ma kluczy API |
+| Tożsamość Gita | ❌ **nieustawiona — krok 0** |
+| Repozytorium Gita | ❌ **nie istnieje — krok 1** |
+
+---
+
+## Krok 0 — tożsamość Gita (raz na komputer)
+
+Bez tego `git commit` odmówi. Imię i adres trafiają do **każdego commita** i są
+widoczne publicznie, jeśli repozytorium będzie publiczne — dlatego podstaw własne.
+GitHub udostępnia adres `ID+login@users.noreply.github.com`, jeśli nie chcesz
+pokazywać prywatnego.
+
+```bash
+git config --global user.name "Twoje Imię" && git config --global user.email "twoj@email"
+```
+
+## Krok 1 — repozytorium i pierwszy commit
+
+```bash
+cd "C:\AI\Claude\FitPlanner" && git init -b main && git add -A && git commit -m "FitPlanner: pierwsza wersja"
+```
+
+`.gitignore` wyklucza `node_modules/`, `dist/` i `dev-dist/`, więc do repozytorium
+wejdzie ok. 100 plików źródłowych.
+
+## Krok 2 — GitHub
+
+Utwórz **puste** repozytorium na GitHubie (bez README, bez .gitignore — inaczej
+push się odbije). Potem, podstawiając swój login:
+
+```bash
+git remote add origin https://github.com/UZYTKOWNIK/fitplanner.git && git push -u origin main
+```
+
+## Krok 3 — Render
+
+1. [dashboard.render.com](https://dashboard.render.com) → **New** → **Blueprint**.
+2. Wskaż repozytorium. Render odczyta `render.yaml` i sam ustawi: serwis statyczny,
+   `npm ci && npm run build`, katalog `dist`, przepisanie `/*` → `/index.html`,
+   nagłówki cache i automatyczne wdrażanie.
+3. **Apply**. Pierwszy build ok. 2–3 minuty.
+4. Dostaniesz adres w rodzaju `https://fitplanner.onrender.com`.
+
+Jeśli build padnie na wersji Node, w ustawieniach serwisu dodaj zmienną
+`NODE_VERSION` = `22`. Plik `.node-version` prosi o Node 24 (na nim projekt jest
+budowany lokalnie), ale aplikacja działa też na 22.
+
+Bez blueprintu: **New → Static Site**, ręcznie `npm ci && npm run build` i `dist`,
+a potem **koniecznie** reguła *Rewrite* `/*` → `/index.html` w zakładce
+Redirects/Rewrites. Bez niej wejście wprost na `/postepy` zwróci 404.
+
+## Krok 4 — instalacja na iPhonie
+
+1. Otwórz adres w **Safari** — na iOS tylko Safari instaluje PWA.
+2. **Udostępnij** → **Dodaj do ekranu głównego**.
+3. Uruchom z ikony: powinno otworzyć się bez paska adresu.
+4. Test offline: tryb samolotowy i ponowne uruchomienie z ikony.
+
+---
+
+## Aktualizacje — publikowanie nowych wersji
+
+To jest cała procedura. Adres się nie zmienia, więc każdy, kto ma link, dostaje
+nową wersję.
+
+```bash
+cd "C:\AI\Claude\FitPlanner" && git add -A && git commit -m "opis zmiany" && git push
+```
+
+Render sam wykryje push, przebuduje i podmieni wersję. Postęp widać w zakładce
+**Events** serwisu.
+
+**Zanim wypchniesz — sprawdź build produkcyjny lokalnie.** Zajmuje kilkanaście
+sekund i wyłapuje rzeczy, których dev server nie pokazuje:
+
+```bash
+npm --prefix "C:\AI\Claude\FitPlanner" run build && npm --prefix "C:\AI\Claude\FitPlanner" run preview
+```
+
+Warto też przed każdym pushem uruchomić testy — 416 sztuk idzie w ok. 7 sekund:
+
+```bash
+npm --prefix "C:\AI\Claude\FitPlanner" test
+```
+
+### Jak aktualizacja dociera do zainstalowanej PWA
+
+Service worker jest w trybie `autoUpdate`, a `sw.js` ma wyłączony cache, więc
+przeglądarka sprawdza nową wersję przy każdym otwarciu. W praktyce: **pierwsze
+otwarcie po wdrożeniu może jeszcze pokazać starą wersję**, nowa wchodzi przy
+następnym. To normalne zachowanie service workera, nie błąd — nowa wersja pobiera
+się w tle, a przejmuje kontrolę po przeładowaniu.
+
+Jeśli chcesz wymusić od razu: zamknij aplikację całkowicie (przesuń w górę
+w przełączniku aplikacji) i otwórz ponownie.
+
+### Cofnięcie nieudanej wersji
+
+Render trzyma historię wdrożeń. W zakładce **Events** wybierz starsze wdrożenie
+i **Redeploy** — nie trzeba niczego cofać w Gicie.
+
+---
+
+## O czym warto wiedzieć
+
+**Adres jest publiczny.** Każdy, kto zna link, otworzy aplikację — ale zobaczy pustą
+bazę i własny kreator, bo dane nie opuszczają urządzenia. Nie ma kont ani serwera,
+więc nie ma czego wyciec. Zamknięcie dostępu hasłem jest u Rendera funkcją płatną.
+
+**Dane są per przeglądarka, nie per konto.** Profil z iPhone'a nie pojawi się na
+komputerze i odwrotnie. To konsekwencja architektury local-first, nie błąd.
+
+**Aktualizacja kodu NIE usuwa danych.** IndexedDB przeżywa wdrożenie. Jedyny
+wyjątek to zmiana schematu bazy bez migracji — dlatego każda zmiana struktury
+wymaga nowego bloku `.version(n).stores(...)` w `src/db/db.ts`, nigdy edycji
+wersji już wydanej. To ważne teraz podwójnie: kopia zapasowa jest ukryta
+w interfejsie, a w aplikacji jest przycisk czyszczenia danych — nieudana migracja
+nie miałaby z czego się odtworzyć.
+
+**Kopia zapasowa jest ukryta, nie usunięta.** Kod eksportu i importu JSON żyje
+w `src/db/backup.ts` i `src/features/backup/BackupCard.tsx` wraz z 34 testami.
+Przywrócenie karty to dodanie jednej linii `<BackupCard />` w `ProfileScreen.tsx`.
+
+**Darmowy plan** dla serwisów statycznych nie usypia (to dotyczy tylko serwisów
+z własnym serwerem), więc aplikacja odpowiada od razu.

@@ -1,0 +1,385 @@
+import type {
+  DietRestrictions,
+  IsoDate,
+  Macros,
+  MealSlot,
+  MealSplit,
+  Product,
+  Recipe,
+} from '../types'
+import { addDays } from '../dates'
+import { randomInt, rngFromSeed } from '../rng'
+import { eligibleRecipes } from './eligibility'
+import { scaleRecipe, sumMacros, type ScaledMeal } from './scaling'
+
+export const MEAL_SLOTS = ['breakfast', 'lunch', 'snack', 'dinner'] as const satisfies readonly MealSlot[]
+
+export interface DietTolerance {
+  /** Dopuszczalne odchylenie kalorii, jako część celu (0,05 = ±5%). */
+  kcal: number
+  /** Dopuszczalne odchylenie każdego makroskładnika (0,10 = ±10%). */
+  macro: number
+}
+
+/** Kryteria bramki go/no-go z PLAN.md, Faza 1.5. */
+export const DEFAULT_TOLERANCE: DietTolerance = { kcal: 0.05, macro: 0.1 }
+
+export interface DietCatalog {
+  recipes: readonly Recipe[]
+  products: ReadonlyMap<string, Product>
+}
+
+export interface SolveDayInput {
+  targets: Macros
+  mealSplit: MealSplit
+  restrictions: DietRestrictions
+  catalog: DietCatalog
+  /** Ziarno determinizmu — ten sam ciąg zawsze daje ten sam jadłospis. */
+  seed: string
+  maxPrepMinutes?: number
+  tolerance?: DietTolerance
+  /** Przepisy z poprzedniego dnia — miękka kara za powtórzenie, nie zakaz. */
+  avoidRecipeIds?: readonly string[]
+}
+
+export interface DietDeviation {
+  kcalPct: number
+  proteinPct: number
+  fatPct: number
+  carbsPct: number
+}
+
+export interface DietDay {
+  /** Zawsze cztery posiłki, w kolejności `MEAL_SLOTS`. */
+  meals: ScaledMeal[]
+  totals: Macros
+  deviation: DietDeviation
+  /** Czy dzień spełnia kryteria tolerancji. */
+  withinTolerance: boolean
+  cost: number
+}
+
+/** Rozdzielczość skalowania porcji. 0,05 to i tak więcej, niż przetrwa zaokrąglanie. */
+const SCALE_STEP = 0.05
+/** Restarty z losowego punktu — spadek współrzędnych sam wpada w minima lokalne. */
+const RESTARTS = 8
+const MAX_PASSES = 6
+const EPS = 1e-6
+const DEFAULT_MAX_PREP_MINUTES = 45
+
+/**
+ * Wagi funkcji kosztu.
+ *
+ * Kalorie ważą najwięcej, bo mają najciaśniejszą tolerancję (±5%).
+ * Białko ważymy wyżej niż tłuszcz i węglowodany — jest najtrudniejsze do
+ * trafienia i ma największe znaczenie dla kompozycji ciała.
+ */
+const W = {
+  kcal: 14,
+  protein: 8,
+  fat: 4,
+  carbs: 4,
+  /** Rozkład kalorii na posiłki to preferencja, nie wymóg. */
+  slotSplit: 1.2,
+  duplicate: 0.8,
+  avoided: 0.4,
+  /** Za każdą minutę powyżej budżetu czasowego. */
+  prepOverrunPerMinute: 0.02,
+  /** Mnożnik kary za wyjście POZA tolerancję — tworzy wyraźny klif. */
+  overTolerance: 12,
+} as const
+
+interface CostContext {
+  targets: Macros
+  slotKcalTargets: Record<MealSlot, number>
+  tolerance: DietTolerance
+  maxPrepMinutes: number
+  avoid: ReadonlySet<string>
+}
+
+/**
+ * Generuje jadłospis na jeden dzień.
+ *
+ * Metoda: dla każdego slotu budujemy skończoną listę konkretnych,
+ * już zaokrąglonych posiłków (przepis × mnożnik porcji). Wybór jednego
+ * posiłku na slot to mały problem kombinatoryczny, który rozwiązujemy
+ * spadkiem współrzędnych z losowych restartów.
+ *
+ * Dlaczego nie programowanie liniowe: po zaokrągleniu gramatur problem
+ * przestaje być ciągły. LP dałoby 153,7 g kurczaka i 0,7 jajka — czyli
+ * dokładnie to, czego nie chcemy. Praca na wstępnie zaokrąglonych opcjach
+ * daje gwarancję realnych porcji już w konstrukcji, a nie po fakcie.
+ *
+ * Zwraca `null`, gdy wykluczenia nie pozostawiają opcji dla któregoś slotu.
+ */
+export function solveDay(input: SolveDayInput): DietDay | null {
+  const tolerance = input.tolerance ?? DEFAULT_TOLERANCE
+  const { products } = input.catalog
+
+  const pool = eligibleRecipes(input.catalog.recipes, products, input.restrictions)
+  if (pool.length === 0) return null
+
+  const slotOptions = MEAL_SLOTS.map((slot) => buildSlotOptions(slot, pool, products))
+  if (slotOptions.some((options) => options.length === 0)) return null
+
+  const ctx: CostContext = {
+    targets: input.targets,
+    slotKcalTargets: {
+      breakfast: input.targets.kcal * input.mealSplit.breakfast,
+      lunch: input.targets.kcal * input.mealSplit.lunch,
+      snack: input.targets.kcal * input.mealSplit.snack,
+      dinner: input.targets.kcal * input.mealSplit.dinner,
+    },
+    tolerance,
+    maxPrepMinutes: input.maxPrepMinutes ?? DEFAULT_MAX_PREP_MINUTES,
+    avoid: new Set(input.avoidRecipeIds ?? []),
+  }
+
+  const rng = rngFromSeed(input.seed)
+  let bestPick: number[] | null = null
+  let bestCost = Number.POSITIVE_INFINITY
+
+  for (let restart = 0; restart < RESTARTS; restart++) {
+    const start = slotOptions.map((options) => randomInt(rng, options.length))
+    const result = descend(start, slotOptions, ctx)
+    if (result.cost < bestCost - EPS) {
+      bestCost = result.cost
+      bestPick = result.pick
+    }
+  }
+
+  if (!bestPick) return null
+  return buildDay(mealsFor(bestPick, slotOptions), ctx, bestCost)
+}
+
+/**
+ * Zamienniki dla jednego posiłku — rdzeń „nie chcę tego zjeść".
+ *
+ * Ranking po koszcie CAŁEGO dnia, nie po podobieństwie samego posiłku:
+ * zamiennik jest dobry wtedy, gdy dzień nadal trafia w makra.
+ * Zwraca najlepszy mnożnik porcji dla każdego alternatywnego przepisu.
+ */
+export function findSubstitutes(
+  input: SolveDayInput,
+  day: DietDay,
+  slot: MealSlot,
+  limit = 5,
+): ScaledMeal[] {
+  const { products } = input.catalog
+  const pool = eligibleRecipes(input.catalog.recipes, products, input.restrictions)
+  const options = buildSlotOptions(slot, pool, products)
+
+  const slotIndex = MEAL_SLOTS.indexOf(slot)
+  if (slotIndex < 0) return []
+
+  const current = day.meals[slotIndex]
+  const ctx: CostContext = {
+    targets: input.targets,
+    slotKcalTargets: {
+      breakfast: input.targets.kcal * input.mealSplit.breakfast,
+      lunch: input.targets.kcal * input.mealSplit.lunch,
+      snack: input.targets.kcal * input.mealSplit.snack,
+      dinner: input.targets.kcal * input.mealSplit.dinner,
+    },
+    tolerance: input.tolerance ?? DEFAULT_TOLERANCE,
+    maxPrepMinutes: input.maxPrepMinutes ?? DEFAULT_MAX_PREP_MINUTES,
+    avoid: new Set(input.avoidRecipeIds ?? []),
+  }
+
+  const bestPerRecipe = new Map<string, { meal: ScaledMeal; cost: number }>()
+  for (const option of options) {
+    if (current && option.recipeId === current.recipeId) continue
+    const trial = [...day.meals]
+    trial[slotIndex] = option
+    const cost = dayCost(trial, ctx)
+    const existing = bestPerRecipe.get(option.recipeId)
+    if (!existing || cost < existing.cost) {
+      bestPerRecipe.set(option.recipeId, { meal: option, cost })
+    }
+  }
+
+  return [...bestPerRecipe.values()]
+    .sort((a, b) => a.cost - b.cost)
+    .slice(0, limit)
+    .map((entry) => entry.meal)
+}
+
+export interface PlannedDietDay {
+  date: IsoDate
+  day: DietDay | null
+}
+
+export interface SolveWeekInput extends Omit<SolveDayInput, 'seed' | 'avoidRecipeIds'> {
+  startDate: IsoDate
+  /** Ziarno bazowe; na każdy dzień doklejamy datę. */
+  seedBase: string
+  days?: number
+}
+
+/**
+ * Jadłospis na tydzień. Każdy dzień unika przepisów z dnia poprzedniego —
+ * miękko, przez funkcję kosztu, żeby przy wąskiej bazie przepisów
+ * nie zablokować rozwiązania.
+ */
+export function solveWeek(input: SolveWeekInput): PlannedDietDay[] {
+  const dayCount = input.days ?? 7
+  const out: PlannedDietDay[] = []
+  let previous: string[] = []
+
+  for (let i = 0; i < dayCount; i++) {
+    const date = addDays(input.startDate, i)
+    const day = solveDay({
+      ...input,
+      seed: `${input.seedBase}|${date}`,
+      avoidRecipeIds: previous,
+    })
+    out.push({ date, day })
+    previous = day ? day.meals.map((m) => m.recipeId) : []
+  }
+
+  return out
+}
+
+// ─────────────────────────────────────────────────────── Wewnętrzne
+
+/**
+ * Wszystkie sensowne warianty posiłku dla slotu.
+ *
+ * Deduplikacja jest istotna: przy kroku 0,05 wiele mnożników po zaokrągleniu
+ * gramatur daje identyczny posiłek. Bez niej przestrzeń wyszukiwania rośnie
+ * kilkukrotnie bez zysku.
+ */
+function buildSlotOptions(
+  slot: MealSlot,
+  recipes: readonly Recipe[],
+  products: ReadonlyMap<string, Product>,
+): ScaledMeal[] {
+  const out: ScaledMeal[] = []
+  const seen = new Set<string>()
+
+  for (const recipe of recipes) {
+    if (!recipe.slots.includes(slot)) continue
+    const steps = Math.max(0, Math.round((recipe.maxScale - recipe.minScale) / SCALE_STEP))
+
+    for (let i = 0; i <= steps; i++) {
+      const scale = recipe.minScale + i * SCALE_STEP
+      const meal = scaleRecipe(recipe, slot, scale, products)
+      const key = `${recipe.id}|${meal.ingredients.map((ing) => ing.grams).join(',')}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(meal)
+    }
+  }
+
+  return out
+}
+
+function mealsFor(pick: readonly number[], slotOptions: readonly ScaledMeal[][]): ScaledMeal[] {
+  return pick.map((index, slot) => (slotOptions[slot] as ScaledMeal[])[index] as ScaledMeal)
+}
+
+/** Spadek współrzędnych: poprawiaj jeden slot naraz aż do braku poprawy. */
+function descend(
+  start: readonly number[],
+  slotOptions: readonly ScaledMeal[][],
+  ctx: CostContext,
+): { pick: number[]; cost: number } {
+  const pick = [...start]
+  let cost = dayCost(mealsFor(pick, slotOptions), ctx)
+
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    let improved = false
+
+    for (let slot = 0; slot < pick.length; slot++) {
+      const options = slotOptions[slot] as ScaledMeal[]
+      const original = pick[slot] as number
+      let bestIndex = original
+      let bestCost = cost
+
+      for (let i = 0; i < options.length; i++) {
+        if (i === original) continue
+        pick[slot] = i
+        const trial = dayCost(mealsFor(pick, slotOptions), ctx)
+        if (trial < bestCost - EPS) {
+          bestCost = trial
+          bestIndex = i
+        }
+      }
+
+      pick[slot] = bestIndex
+      if (bestIndex !== original) {
+        cost = bestCost
+        improved = true
+      }
+    }
+
+    if (!improved) break
+  }
+
+  return { pick, cost }
+}
+
+function dayCost(meals: readonly ScaledMeal[], ctx: CostContext): number {
+  const totals = sumMacros(meals)
+
+  let cost =
+    W.kcal * graded(totals.kcal, ctx.targets.kcal, ctx.tolerance.kcal) +
+    W.protein * graded(totals.proteinG, ctx.targets.proteinG, ctx.tolerance.macro) +
+    W.fat * graded(totals.fatG, ctx.targets.fatG, ctx.tolerance.macro) +
+    W.carbs * graded(totals.carbsG, ctx.targets.carbsG, ctx.tolerance.macro)
+
+  const used = new Set<string>()
+  for (const meal of meals) {
+    const slotTarget = ctx.slotKcalTargets[meal.slot]
+    if (slotTarget > 0) {
+      cost += W.slotSplit * (Math.abs(meal.macros.kcal - slotTarget) / slotTarget)
+    }
+    if (used.has(meal.recipeId)) cost += W.duplicate
+    used.add(meal.recipeId)
+    if (ctx.avoid.has(meal.recipeId)) cost += W.avoided
+
+    const overrun = meal.prepMinutes - ctx.maxPrepMinutes
+    if (overrun > 0) cost += W.prepOverrunPerMinute * overrun
+  }
+
+  return cost
+}
+
+/**
+ * Odchylenie z klifem na granicy tolerancji.
+ *
+ * W obrębie tolerancji koszt rośnie liniowo i wolno. Poza nią mnożymy przez 12,
+ * więc solver zawsze woli zejść do tolerancji na jednym składniku, niż
+ * nieznacznie poprawić inny. Bez tego klifu optymalizator rozmazuje błąd
+ * równomiernie i wychodzi poza limity na wszystkim po trochu.
+ */
+function graded(actual: number, target: number, tol: number): number {
+  if (target <= 0) return 0
+  const rel = Math.abs(actual - target) / target
+  return rel <= tol ? rel : tol + (rel - tol) * W.overTolerance
+}
+
+function buildDay(meals: ScaledMeal[], ctx: CostContext, cost: number): DietDay {
+  const totals = sumMacros(meals)
+  const deviation: DietDeviation = {
+    kcalPct: signedPct(totals.kcal, ctx.targets.kcal),
+    proteinPct: signedPct(totals.proteinG, ctx.targets.proteinG),
+    fatPct: signedPct(totals.fatG, ctx.targets.fatG),
+    carbsPct: signedPct(totals.carbsG, ctx.targets.carbsG),
+  }
+
+  const kcalTol = ctx.tolerance.kcal * 100
+  const macroTol = ctx.tolerance.macro * 100
+  const withinTolerance =
+    Math.abs(deviation.kcalPct) <= kcalTol &&
+    Math.abs(deviation.proteinPct) <= macroTol &&
+    Math.abs(deviation.fatPct) <= macroTol &&
+    Math.abs(deviation.carbsPct) <= macroTol
+
+  return { meals, totals, deviation, withinTolerance, cost: Math.round(cost * 1000) / 1000 }
+}
+
+function signedPct(actual: number, target: number): number {
+  if (target <= 0) return 0
+  return Math.round(((actual - target) / target) * 1000) / 10
+}
