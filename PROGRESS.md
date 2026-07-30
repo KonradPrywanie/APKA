@@ -10,7 +10,7 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **538/538 testów** w 13 plikach |
+| `npm test` | ✅ **558/558 testów** w 14 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
 | `npm run build` | ✅ 631 kB JS (188 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
@@ -18,8 +18,47 @@
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
 | **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 262 · `db/` 147 · `lib/` 45 · renderowanie UI 56.
+Rozkład testów: `domain/` 277 · `db/` 147 · `lib/` 50 · renderowanie UI 56.
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Zmiany 2026-07-30 (sesja jedenasta)
+
+- [x] **Instruktaż wideo przy każdym ćwiczeniu** — mały link „▶ Wideo" w karcie
+      ćwiczenia i przy każdym wariancie na liście alternatyw (wybór wariantu bez
+      obejrzenia ruchu jest wyborem w ciemno). Otwiera YouTube w nowej karcie.
+      Linki żyją w `data/exerciseVideos.ts` — plik KURATOROWANY RĘCZNIE, świadomie
+      poza `workouts.ts`, który jest generowany z arkusza. Dzięki temu ponowny
+      import nie kasuje materiałów.
+      Kolejność źródeł w `exerciseVideo`: kolumna „Wideo Instruktażowe" z arkusza
+      (dziś pusta, ale gdy trener ją uzupełni, JEGO materiały wygrywają) → lista
+      kuratorowana → wyszukiwanie w YouTube po nazwie ćwiczenia. Ostatni krok
+      istnieje po to, żeby przycisk działał także wtedy, gdy konkretny film
+      zostanie usunięty; podpis zmienia się wtedy na „Szukaj wideo", bo obiecywanie
+      filmu tam, gdzie otworzy się lista wyników, byłoby kłamstwem interfejsu.
+      **29 z 30 ćwiczeń ma konkretny materiał**, dobrany po tytule pod wariant
+      z arkusza (ławka dokładnie 30°, deska bokiem Z UNOSZENIEM bioder, half
+      kneeling landmine press). Y-Raise nie ma — nie znalazłem materiału o tym
+      ruchu, a wznosy bokiem w tej samej pozycji to inne ćwiczenie; podłożenie ich
+      wprowadzałoby w błąd przy ćwiczeniu, którego sens polega na kącie ramion.
+- [x] **Cykliczne przypomnienie o pomiarach w kalendarzu telefonu**
+      (`domain/calendar/ics.ts`): przycisk w karcie „Waga i pomiary" na ekranie
+      Profil pobiera plik `.ics` z serią **12 sobót o 9:00–10:00**, nazwa
+      „Podaj miary do aplikacji", z przypomnieniem w momencie wydarzenia.
+      Dlaczego kalendarz, a nie powiadomienie w aplikacji: PWA bez serwera nie umie
+      obudzić się o dziewiątej w sobotę (`Notification Triggers API` nie weszło do
+      przeglądarek, Web Push wymaga serwera VAPID — decyzja z v1). Kalendarz robi
+      to niezawodnie, także gdy aplikacja jest zamknięta.
+      Trzy rzeczy zrobione świadomie: **jedno wydarzenie z `RRULE`**, nie dwanaście
+      wpisów (jedna pozycja do skasowania zamiast dwunastu); **czas
+      zmiennoprzecinkowy** bez `Z` i bez `TZID`, żeby „sobota 9:00" znaczyła
+      dziewiątą lokalnie także po zmianie czasu i po wyjeździe; **`UID` zależny od
+      daty startu**, więc ponowne pobranie tej samej serii ją nadpisuje, a nie
+      dubluje.
+      Escapowanie (`talia\, biodra`) i zawijanie linii do 75 **OKTETÓW** —
+      polskie znaki zajmują w UTF-8 dwa bajty, a część kalendarzy odrzuca za długie
+      linie bez komunikatu.
 
 ---
 
@@ -797,6 +836,12 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Obiad na dwa dni wiązany przez `prepStyle` | pole po zmianie katalogu nie robiło nic; teraz znaczy dokładnie „gotuję raz na dwa dni" |
 | 2026-07-30 | Dzień pary gotowania liczony z POZYCJI W TYGODNIU | porównanie przepisu z wczorajszym mówiło „odgrzej" w dniu gotowania, gdy solver powtórzył danie w dwóch parach |
 | 2026-07-30 | Filtr przypraw po całych słowach | fragment „bazyli" wyrzucał „Pesto zielone bazyliowe" — słoik do kupienia |
+| 2026-07-30 | Linki wideo w pliku kuratorowanym, nie w generowanym | ponowny import z arkusza skasowałby materiały wpisane ręcznie |
+| 2026-07-30 | Przycisk wideo ma wyjście awaryjne (wyszukiwanie) | 30 zapisanych na stałe identyfikatorów YouTube zgnije; przycisk nie ma prawa prowadzić w pustkę |
+| 2026-07-30 | Brak materiału → „Szukaj wideo", nie podstawienie podobnego | wznosy bokiem to nie Y-Raise, a przy tym ćwiczeniu liczy się kąt ramion |
+| 2026-07-30 | Przypomnienia przez plik `.ics`, nie przez powiadomienia PWA | bez serwera aplikacja nie obudzi się w sobotę o 9:00; kalendarz telefonu robi to niezawodnie |
+| 2026-07-30 | Jedno wydarzenie z `RRULE` zamiast 12 wpisów | jedna pozycja do skasowania w kalendarzu zamiast dwunastu |
+| 2026-07-30 | Czas zmiennoprzecinkowy w `.ics`, bez strefy | „sobota 9:00" ma znaczyć dziewiątą lokalnie także po zmianie czasu i po wyjeździe |
 
 ## Znane długi techniczne
 
@@ -845,10 +890,14 @@ Wszystkie trzy dziury funkcjonalne z poprzedniej listy zostały naprawione:
   2. Sygnał musi być **unikalny dla treści ekranu**. `findByText('Postępy')` pasował
      do etykiety w pasku nawigacji, więc przechodził, gdy ekran jeszcze się wczytywał.
      Czekaj na tytuł sekcji, nie na nazwę zakładki.
-- **Treningi bez materiałów wizualnych** — arkusz ma kolumnę „Wideo instruktażowe",
-  ale jest pusta (żadnych hiperlinków w pliku). Gdy trener je uzupełni, importer
-  może je przenieść. Nigdy nie generować obrazków AI — błędna technika to ryzyko
-  kontuzji.
+- **Materiały wideo są dobrane po TYTULE, nie ocenione merytorycznie** — nikt nie
+  przejrzał ich klatka po klatce, a filmy na YouTube można usunąć. Wyjście awaryjne
+  (wyszukiwanie) jest wbudowane, ale wymiana na materiały trenera byłaby lepsza:
+  wystarczy, że uzupełni kolumnę w arkuszu. Nigdy nie generować obrazków AI —
+  błędna technika to ryzyko kontuzji.
+- **Przypomnienie w kalendarzu to jednorazowy eksport, nie synchronizacja** —
+  zmiana godziny albo liczby tygodni w aplikacji nie zmieni już zaimportowanej
+  serii. Trzeba pobrać plik ponownie (nadpisze starą serię przez `UID`).
 - **Brak historii wersji planu w UI** — archiwalne plany są w bazie, ale nie ma
   ekranu do ich przeglądania.
 - **npm blokuje skrypty postinstall esbuilda** — działa przez `optionalDependencies`;

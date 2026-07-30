@@ -300,6 +300,14 @@ export interface WorkoutExercise {
   startWeightKg: number | null
   /** Zapis ciężaru ze źródła — pokazujemy go zawsze, także gdy `startWeightKg` jest null. */
   startWeightLabel: string
+  /**
+   * Instruktaż z kolumny „Wideo Instruktażowe" w arkuszu.
+   *
+   * Dziś kolumna jest pusta, więc pole jest puste — linki żyją w kuratorowanym
+   * `data/exerciseVideos.ts`. Gdy trener ją uzupełni, importer przeniesie jego
+   * materiały i to ONE mają pierwszeństwo (patrz `exerciseVideo`).
+   */
+  videoUrl?: string
 }
 
 /** Ćwiczenie główne i jego dwie alternatywy — jedna pozycja planu treningu. */

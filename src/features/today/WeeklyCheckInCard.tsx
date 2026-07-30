@@ -2,6 +2,13 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { BodyMeasurement, BodyMetric } from '@/domain/types'
 import { addDays, isoWeekday, startOfWeek, WEEK_START_DAY } from '@/domain/dates'
+import {
+  measurementReminderIcs,
+  MEASUREMENT_HOUR,
+  MEASUREMENT_WEEKS,
+  type MeasurementReminder,
+} from '@/domain/calendar/ics'
+import { downloadText } from '@/lib/download'
 import { BODY_METRICS, bodyMeasurementRepo, weightRepo } from '@/db/repositories'
 import { BODY_METRIC_HINTS, BODY_METRIC_LABELS } from '@/lib/labels'
 import { formatDateLong, pl, signed } from '@/lib/format'
@@ -124,13 +131,50 @@ export function WeeklyCheckInCard({
           />
         </div>
       ) : (
-        <div className="mt-3">
+        <div className="mt-3 grid gap-2">
           <Button variant="ghost" onClick={() => setOpen(true)} className="w-full">
             {done ? 'Popraw wpis' : 'Wpisz wagę i pomiary'}
           </Button>
+          {/* Przypomnienie żyje w kalendarzu telefonu, nie w aplikacji — patrz
+              `domain/calendar/ics.ts`. Na ekranie Profil, nie na „Dziś": to
+              czynność jednorazowa, a nie coś do zrobienia codziennie. */}
+          {variant === 'profile' && <ReminderButton today={today} />}
         </div>
       )}
     </Card>
+  )
+}
+
+/**
+ * Pobranie pliku `.ics` z cotygodniowym przypomnieniem o pomiarach.
+ *
+ * Aplikacja nie umie się sama obudzić w sobotę o dziewiątej (PWA bez serwera —
+ * patrz README), ale kalendarz telefonu umie. Jedno kliknięcie zapisuje serię
+ * na 12 tygodni; ponowne kliknięcie nadpisuje ją, bo `UID` zależy od daty startu.
+ */
+function ReminderButton({ today }: { today: string }) {
+  const [saved, setSaved] = useState<MeasurementReminder | null>(null)
+
+  function download() {
+    const reminder = measurementReminderIcs({ today, now: new Date().toISOString() })
+    downloadText('pomiary-fitplanner.ics', reminder.content, 'text/calendar')
+    setSaved(reminder)
+  }
+
+  return (
+    <>
+      <Button variant="ghost" onClick={download} className="w-full">
+        Przypomnienie w kalendarzu ({MEASUREMENT_WEEKS} tygodni)
+      </Button>
+      {saved && (
+        <Callout tone="info" title="Plik pobrany — otwórz go, żeby dodać do kalendarza">
+          {saved.weeks} sobót od {formatDateLong(saved.firstDate)} do{' '}
+          {formatDateLong(saved.lastDate)}, zawsze o {MEASUREMENT_HOUR}:00, z przypomnieniem.
+          Wydarzenie nazywa się „Podaj miary do aplikacji". Kolejne pobranie tej samej serii
+          ją nadpisze, nie zdubluje.
+        </Callout>
+      )}
+    </>
   )
 }
 

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { Recipe } from '@/domain/types'
+import type { Recipe, WorkoutExercise } from '@/domain/types'
 import { MEAL_SLOTS } from '@/domain/diet/solver'
 import { recipeAllergens, recipeDietStyles } from '@/domain/diet/derive'
 import { dishCategory, DISH_CATEGORY_LABELS } from '@/domain/diet/category'
 import { SWEET_SNACK, plannedMealTargets } from '@/domain/diet/sweetSnack'
+import { EXERCISE_VIDEOS } from '@/data/exerciseVideos'
 import {
   BANNED_INGREDIENT_TERMS,
   DIET_CATALOG,
@@ -12,6 +13,7 @@ import {
   WORKOUTS,
   WORKOUT_EXERCISES_BY_ID,
   exercisePlacement,
+  exerciseVideo,
   passesCatalogBan,
 } from './catalog'
 
@@ -267,6 +269,51 @@ describe('treningi z arkusza', () => {
       const placement = exercisePlacement(id)
       expect(placement?.exercise.id, id).toBe(id)
     }
+  })
+
+  it('KRYTYCZNE: każde ćwiczenie ma link do instruktażu', () => {
+    // Przycisk „Wideo" nie ma prawa prowadzić w pustkę: gdy nie ma konkretnego
+    // materiału, otwiera wyszukiwanie po nazwie ćwiczenia.
+    for (const exercise of WORKOUT_EXERCISES_BY_ID.values()) {
+      const video = exerciseVideo(exercise.id)
+      expect(video.href, exercise.id).toMatch(/^https:\/\/www\.youtube\.com\//)
+      expect(['video', 'search'], exercise.id).toContain(video.kind)
+    }
+  })
+
+  it('kuratorowane linki pokrywają wszystkie ćwiczenia poza jednym', () => {
+    /**
+     * Y-Raise nie ma wpisu świadomie — nie znalazłem materiału o tym konkretnym
+     * ruchu, a podłożenie wznosów bokiem byłoby wprowadzaniem w błąd przy
+     * ćwiczeniu, którego cały sens polega na kącie ramion.
+     */
+    const bySearch = [...WORKOUT_EXERCISES_BY_ID.values()].filter(
+      (exercise) => exerciseVideo(exercise.id).kind === 'search',
+    )
+    expect(bySearch.map((e) => e.id)).toEqual(['b5-alt2-y-raise-na-lawce-skosnej-lez'])
+  })
+
+  it('kuratorowane identyfikatory pasują do ćwiczeń z arkusza', () => {
+    // Literówka w kluczu dałaby ciche wyszukiwanie zamiast filmu — bez śladu.
+    for (const id of Object.keys(EXERCISE_VIDEOS)) {
+      expect(WORKOUT_EXERCISES_BY_ID.has(id), id).toBe(true)
+    }
+  })
+
+  it('link z arkusza ma pierwszeństwo nad kuratorowanym', () => {
+    // Gdy trener uzupełni kolumnę „Wideo Instruktażowe", jego materiał wygrywa.
+    const first = [...WORKOUT_EXERCISES_BY_ID.values()][0] as WorkoutExercise
+    expect(exerciseVideo(first.id).href).toBe(EXERCISE_VIDEOS[first.id])
+    expect(first.videoUrl).toBeUndefined()
+  })
+
+  it('wyszukiwanie zawiera nazwę ćwiczenia, nie identyfikator', () => {
+    const fallback = exerciseVideo('nie-ma-takiego-cwiczenia')
+    expect(fallback.kind).toBe('search')
+    expect(fallback.href).toContain('search_query=')
+
+    const yRaise = exerciseVideo('b5-alt2-y-raise-na-lawce-skosnej-lez')
+    expect(decodeURIComponent(yRaise.href)).toContain('Y-Raise na ławce skośnej')
   })
 
   it('rozgrzewka ma kroki z czasem i uzasadnieniem', () => {

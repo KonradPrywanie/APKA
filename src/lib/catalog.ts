@@ -1,4 +1,5 @@
 import { RECIPES, RECIPES_BY_ID } from '@/data/recipes'
+import { EXERCISE_VIDEOS } from '@/data/exerciseVideos'
 import {
   WARMUP,
   WORKOUTS,
@@ -121,4 +122,35 @@ const PLACEMENTS: ReadonlyMap<string, ExercisePlacement> = new Map(
 
 export function exercisePlacement(exerciseId: string): ExercisePlacement | undefined {
   return PLACEMENTS.get(exerciseId)
+}
+
+export interface ExerciseVideoLink {
+  href: string
+  /**
+   * `video` — konkretny materiał; `search` — wyszukiwanie po nazwie ćwiczenia.
+   * Interfejs podpisuje przycisk inaczej w każdym przypadku, żeby nie obiecywać
+   * filmu tam, gdzie otworzy się lista wyników.
+   */
+  kind: 'video' | 'search'
+}
+
+/**
+ * Link do instruktażu dla ćwiczenia — trzy źródła, w tej kolejności.
+ *
+ *  1. Kolumna „Wideo Instruktażowe" z arkusza, gdy trener ją uzupełni. To jego
+ *     plan, więc jego materiały mają pierwszeństwo.
+ *  2. Ręcznie dobrana lista w `data/exerciseVideos.ts`.
+ *  3. Wyszukiwanie w YouTube po nazwie ćwiczenia — wyjście awaryjne, dzięki
+ *     któremu przycisk działa nawet wtedy, gdy konkretny film zostanie usunięty.
+ */
+export function exerciseVideo(exerciseId: string): ExerciseVideoLink {
+  const exercise = WORKOUT_EXERCISES_BY_ID.get(exerciseId)
+  const fromSheet = exercise?.videoUrl
+  if (fromSheet) return { href: fromSheet, kind: 'video' }
+
+  const curated = EXERCISE_VIDEOS[exerciseId]
+  if (curated) return { href: curated, kind: 'video' }
+
+  const query = encodeURIComponent(`${exercise?.name ?? exerciseId} technika`)
+  return { href: `https://www.youtube.com/results?search_query=${query}`, kind: 'search' }
 }

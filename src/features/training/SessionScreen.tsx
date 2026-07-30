@@ -7,6 +7,7 @@ import { sessionLogRepo } from '@/db/repositories'
 import {
   exerciseName,
   exercisePlacement,
+  exerciseVideo,
   WARMUP,
   WORKOUT_EXERCISES_BY_ID,
   workoutById,
@@ -198,6 +199,31 @@ function WarmupCard() {
   )
 }
 
+// ──────────────────────────────────────────── Instruktaż wideo
+
+/**
+ * Mały link do instruktażu — otwiera YouTube w nowej karcie.
+ *
+ * Podpis zależy od tego, co się otworzy: „Wideo" przy konkretnym materiale,
+ * „Szukaj wideo" przy wyszukiwaniu. Obiecywanie filmu tam, gdzie pojawi się
+ * lista wyników, byłoby drobnym kłamstwem interfejsu — a to jedno ćwiczenie
+ * (Y-Raise), dla którego nie znalazłem wiarygodnego materiału.
+ */
+function VideoLink({ exerciseId }: { exerciseId: string }) {
+  const video = exerciseVideo(exerciseId)
+
+  return (
+    <a
+      href={video.href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex min-h-11 items-center text-sm text-[var(--color-accent)]"
+    >
+      ▶ {video.kind === 'video' ? 'Wideo' : 'Szukaj wideo'}
+    </a>
+  )
+}
+
 // ────────────────────────────────────────── Alternatywy ćwiczenia
 
 /**
@@ -265,6 +291,9 @@ function AlternativesPanel({
                 </span>
                 <span className="mt-0.5 block text-[var(--color-text-dim)]">{variant.muscles}</span>
               </button>
+              <div className="mt-0.5 pl-3">
+                <VideoLink exerciseId={variant.id} />
+              </div>
             </li>
           ))}
         </ul>
@@ -394,7 +423,10 @@ function StrengthForm({ session }: { session: PlannedSession }) {
               </ul>
             )}
 
-            <AlternativesPanel sessionId={session.id} exerciseId={exercise.exerciseId} />
+            <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+              <VideoLink exerciseId={exercise.exerciseId} />
+              <AlternativesPanel sessionId={session.id} exerciseId={exercise.exerciseId} />
+            </div>
 
             <div className="grid gap-2">
               <div className="grid grid-cols-[2rem_1fr_1fr_1fr] items-center gap-2 text-xs text-[var(--color-text-dim)]">

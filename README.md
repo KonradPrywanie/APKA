@@ -117,7 +117,18 @@ src/
     Aplikacja nie dobiera ćwiczeń — odpowiada za kalendarz, ciężary z logu
     i podmianę na alternatywę. W zapisie trenera zmienia dokładnie dwie rzeczy,
     obie tylko w deloadzie: jedną serię mniej i 10% mniej ciężaru.
-16. **Alergeny i styl diety są WYLICZANE z nazw składników** (`domain/diet/derive.ts`),
+16. **Instruktaże wideo są w `data/exerciseVideos.ts`** — pliku kuratorowanym
+    ręcznie, poza generowanym `workouts.ts`, żeby ponowny import nie skasował
+    linków. `exerciseVideo` bierze najpierw materiał z arkusza (gdy trener
+    uzupełni kolumnę), potem kuratorowany, a na końcu ZAWSZE ma wyjście awaryjne:
+    wyszukiwanie w YouTube po nazwie ćwiczenia. Przycisk nie ma prawa prowadzić
+    w pustkę, także gdy konkretny film zniknie.
+17. **Przypomnienia idą przez kalendarz telefonu, nie przez powiadomienia**
+    (`domain/calendar/ics.ts`): PWA bez serwera nie obudzi się w sobotę o 9:00.
+    Aplikacja generuje plik `.ics` — jedno wydarzenie z `RRULE` na 12 tygodni,
+    czas zmiennoprzecinkowy (bez strefy), `UID` zależny od daty startu, żeby
+    ponowny import nadpisywał serię, a nie dublował.
+18. **Alergeny i styl diety są WYLICZANE z nazw składników** (`domain/diet/derive.ts`),
     bo arkusz ich nie deklaruje. To filtr wygody, nie gwarancja medyczna — i tak
     jest opisany w interfejsie. Przy stylu diety wymagamy dowodu roślinności:
     wątpliwy przepis zostaje wszystkożerny.
