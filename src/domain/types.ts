@@ -617,6 +617,21 @@ export interface MealLog extends Syncable {
  * i promocji — tego aplikacja nie wie, a przy zapasach w domu podpowiadała
  * kupowanie rzeczy, których kupować nie trzeba.
  */
+/**
+ * Skąd na liście wzięła się pozycja — jedno wystąpienie składnika w jadłospisie.
+ *
+ * Bez tego lista zakupów jest zbiorem liczb bez pochodzenia: „Chleb razowy
+ * 240 g" nie mówi, czy to jedna zapiekanka, czy siedem kanapek, ani czego nie
+ * ugotujesz, gdy chleba zabraknie. `recipeId` jest opcjonalny, bo listy
+ * zbudowane przed tą zmianą go nie mają.
+ */
+export interface ShoppingItemSource {
+  date: IsoDate
+  recipeId?: string
+  /** Ilość z tego jednego przepisu; null dla „do smaku". */
+  amount: number | null
+}
+
 export interface ShoppingItem {
   /** Nazwa składnika z przepisów — ona jest identyfikatorem pozycji. */
   name: string
@@ -625,6 +640,8 @@ export interface ShoppingItem {
   unit: Unit
   category: string
   checked: boolean
+  /** Przepisy, z których pozycja się zsumowała. Puste dla starych list. */
+  sources?: ShoppingItemSource[]
 }
 
 /**

@@ -84,11 +84,22 @@ src/
 8. **Plan powstaje na dwa tygodnie i tylko z danych, które istnieją.** Bez punktu
    wyjścia w cardio (dystans i tempo biegu, długości basenu) plan się NIE tworzy —
    liczby z presetu wyglądają wiarygodnie i dotyczą kogoś innego.
-9. **Lista zakupów nie zawiera przypraw** — te są w karcie posiłku, przy instrukcji.
-   Wyjątek to czosnek: w przepisach jest składnikiem, nie doprawieniem, i stoi
-   w warzywach (`isSeasoning` w `domain/shopping/aggregate.ts`). Składniki bez
-   gramatury zostają na liście z adnotacją „do smaku" — osobnej sekcji „zapas" nie ma.
-10. **Żaden przepis nie wraca w tym samym tygodniu** — twardo, przez wykluczenie
+9. **Lista zakupów nie zawiera przypraw** — te są w karcie posiłku, przy instrukcji
+   (`isSeasoning` w `domain/shopping/aggregate.ts`). Składniki bez gramatury
+   zostają na liście z adnotacją „do smaku" — osobnej sekcji „zapas" nie ma.
+   Wyjątek w drugą stronę: **czosnek „do smaku" wypada** (czternaście przepisów,
+   pozycja bez treści), a czosnek zważony w ząbkach zostaje, w warzywach.
+10. **Nazwy składników ujednolica TABELA, nie reguła** (`domain/shopping/canonical.ts`).
+    „Oliwa" i „Oliwa z oliwek", „Ziemniak" i „Ziemniaki", „Jajko" i „Jajko
+    ugotowane" to jedna pozycja. Obcięcie końcówek scaliłoby po cichu rzeczy,
+    które są różne: ryż suchy z ugotowanym (waga ×2,5), łososia świeżego
+    z wędzonym, ogórka świeżego z kiszonym. Nazwa spoza tabeli zostaje sobą,
+    a test porównuje tabelę z arkuszem — wariant z literówką nic nie scala
+    i nie krzyczy.
+11. **Tożsamość pozycji zakupowej to nazwa I JEDNOSTKA** (`shoppingItemKey`).
+    Ten sam składnik potrafi stać na liście dwa razy w różnych jednostkach;
+    klucz z samej nazwy odhaczał obie pozycje naraz.
+12. **Żaden przepis nie wraca w tym samym tygodniu** — twardo, przez wykluczenie
     z listy opcji (`excludeRecipeIds`), a `dietRepo` podaje jeszcze jadłospis
     poprzedniego tygodnia (`recentRecipeIds`). Miękka kara w funkcji kosztu tego
     NIE załatwia: solver co dzień rozwiązuje to samo zadanie, więc bez zakazu
@@ -96,11 +107,11 @@ src/
     przemian. Każdy dzień ma drabinkę pięciu prób, od „nic się nie powtarza" do
     „makra ponad wszystko", i wygrywa PIERWSZA w tolerancji: bramką są makra,
     nie różnorodność.
-11. **Obiad powtarza się przez dwa kolejne dni** przy `cooking.prepStyle: 'batch'`
+13. **Obiad powtarza się przez dwa kolejne dni** przy `cooking.prepStyle: 'batch'`
     (`solveWeek({ lunchBatchDays })`): ugotowane raz, zjedzone dwa razy. Pary liczą
     się od początku tygodnia (sob–nd, pon–wt, śr–czw), a powtarza się OBIAD, nie dzień —
     posiłek po pracy i kolacja dopasowują się do reszty budżetu.
-12. **Dzień to trzy posiłki plus przekąska:** obiad, posiłek po pracy, słodka
+14. **Dzień to trzy posiłki plus przekąska:** obiad, posiłek po pracy, słodka
    przekąska, kolacja. Solver układa TRZY (`MEAL_SLOTS`), a przekąska ma odłożoną
    rezerwę 150 kcal (`domain/diet/sweetSnack.ts`) i jest wpisywana ręcznie.
    Rezerwę odejmuje `dietRepo`, w jednym miejscu — ekrany podają pełny cel dzienny.
@@ -108,35 +119,35 @@ src/
    gotowe wartości dla podanych gramatur, a druga metoda liczenia dałaby dwie różne
    prawdy o tym samym obiedzie. Skalowanie porcji mnoży makro i gramatury tym samym
    współczynnikiem, najwyżej ±20%.
-13. **Preferencje żywieniowe (kalafior, kasze, ziemniaki) żyją w `lib/catalog.ts`,
+15. **Preferencje żywieniowe (kalafior, kasze, ziemniaki) żyją w `lib/catalog.ts`,
     nie w profilu.** Wykluczenia w profilu dotyczą tylko nowo zakładanych profili;
     reguły katalogu obowiązują natychmiast, także dla profilu już zapisanego.
     Z kasz dozwolony jest wyłącznie **pęczak** — i to zakaz odwrócony: składnik
     ze słowem „kasza" w nazwie przechodzi tylko wtedy, gdy jest pęczakiem.
-14. **Dni treningowe są PODANE, nie wyliczone** (`FIXED_WEEK_LAYOUT` w
+16. **Dni treningowe są PODANE, nie wyliczone** (`FIXED_WEEK_LAYOUT` w
     `domain/training/schedule.ts`): poniedziałek bieg, wtorek i czwartek siłownia,
     sobota basen. Układ jest domyślnym argumentem `weeklySchedule` — tym samym
     tytułem, co reguły katalogu diety — i obowiązuje tylko, gdy profil go uniesie.
     `weeklySchedule(profile, null)` wraca do rozstawiania sesji z dostępnych dni.
-15. **„Dopisz kolejne 2 tygodnie" dopisuje do planu, nie tworzy nowego**
+17. **„Dopisz kolejne 2 tygodnie" dopisuje do planu, nie tworzy nowego**
     (`planRepo.extendOrGenerate`). Numeracja tygodni musi być ciągła — na niej
     stoi progresja z logu i przełącznik tygodni.
-16. **Dni siłowe to GOTOWE treningi z arkusza** (Trening A we wtorek, B w czwartek).
+18. **Dni siłowe to GOTOWE treningi z arkusza** (Trening A we wtorek, B w czwartek).
     Aplikacja nie dobiera ćwiczeń — odpowiada za kalendarz, ciężary z logu
     i podmianę na alternatywę. W zapisie trenera zmienia dokładnie dwie rzeczy,
     obie tylko w deloadzie: jedną serię mniej i 10% mniej ciężaru.
-17. **Instruktaże wideo są w `data/exerciseVideos.ts`** — pliku kuratorowanym
+19. **Instruktaże wideo są w `data/exerciseVideos.ts`** — pliku kuratorowanym
     ręcznie, poza generowanym `workouts.ts`, żeby ponowny import nie skasował
     linków. `exerciseVideo` bierze najpierw materiał z arkusza (gdy trener
     uzupełni kolumnę), potem kuratorowany, a na końcu ZAWSZE ma wyjście awaryjne:
     wyszukiwanie w YouTube po nazwie ćwiczenia. Przycisk nie ma prawa prowadzić
     w pustkę, także gdy konkretny film zniknie.
-18. **Przypomnienia idą przez kalendarz telefonu, nie przez powiadomienia**
+20. **Przypomnienia idą przez kalendarz telefonu, nie przez powiadomienia**
     (`domain/calendar/ics.ts`): PWA bez serwera nie obudzi się w sobotę o 9:00.
     Aplikacja generuje plik `.ics` — jedno wydarzenie z `RRULE` na 12 tygodni,
     czas zmiennoprzecinkowy (bez strefy), `UID` zależny od daty startu, żeby
     ponowny import nadpisywał serię, a nie dublował.
-19. **Alergeny i styl diety są WYLICZANE z nazw składników** (`domain/diet/derive.ts`),
+21. **Alergeny i styl diety są WYLICZANE z nazw składników** (`domain/diet/derive.ts`),
     bo arkusz ich nie deklaruje. To filtr wygody, nie gwarancja medyczna — i tak
     jest opisany w interfejsie. Przy stylu diety wymagamy dowodu roślinności:
     wątpliwy przepis zostaje wszystkożerny.

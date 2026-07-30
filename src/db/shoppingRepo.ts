@@ -1,4 +1,4 @@
-import type { IsoDate, ShoppingList, Uuid } from '@/domain/types'
+import type { IsoDate, ShoppingItem, ShoppingList, Unit, Uuid } from '@/domain/types'
 import {
   buildShoppingList,
   type DaySource,
@@ -15,6 +15,23 @@ import { dietRepo } from './dietRepo'
  * pozycje w sklepie, a te odhaczenia muszą przeżyć zamknięcie aplikacji.
  * Przebudowa listy zachowuje stan odhaczeń dla produktów, które w niej zostały.
  */
+/** Tyle wystarczy, żeby wskazać pozycję listy. */
+export interface ShoppingItemRef {
+  name: string
+  unit: Unit
+}
+
+/**
+ * Tożsamość pozycji listy zakupów: nazwa I jednostka.
+ *
+ * Tak samo, jak grupuje agregacja (`buildShoppingList`) — dwa różne klucze
+ * w dwóch miejscach oznaczałyby, że odhaczenia trafiają w inne wiersze niż
+ * te, które widać.
+ */
+export function shoppingItemKey(item: ShoppingItemRef): string {
+  return `${item.name}|${item.unit}`
+}
+
 export const shoppingRepo = {
   async forWeek(weekStart: IsoDate): Promise<ShoppingList | undefined> {
     const start = startOfWeek(weekStart)
@@ -35,7 +52,9 @@ export const shoppingRepo = {
      */
     const byDate = new Map<IsoDate, IngredientSource[]>()
     for (const meal of meals) {
-      const source: IngredientSource = { ingredients: meal.ingredients }
+      // `recipeId` jedzie razem ze składnikami, żeby lista mogła pokazać,
+      // z których przepisów pozycja się zsumowała.
+      const source: IngredientSource = { ingredients: meal.ingredients, recipeId: meal.recipeId }
       const existing = byDate.get(meal.date)
       if (existing) existing.push(source)
       else byDate.set(meal.date, [source])
@@ -49,11 +68,11 @@ export const shoppingRepo = {
 
     const previous = await shoppingRepo.forWeek(start)
     const checkedBefore = new Set(
-      (previous?.items ?? []).filter((item) => item.checked).map((item) => item.name),
+      (previous?.items ?? []).filter((item) => item.checked).map(shoppingItemKey),
     )
-    const restoreChecked = <T extends { name: string; checked: boolean }>(item: T): T => ({
+    const restoreChecked = <T extends ShoppingItem>(item: T): T => ({
       ...item,
-      checked: checkedBefore.has(item.name),
+      checked: checkedBefore.has(shoppingItemKey(item)),
     })
 
     const now = stamp()
@@ -78,12 +97,23 @@ export const shoppingRepo = {
     return shoppingRepo.build(weekStart)
   },
 
-  async toggleItem(listId: Uuid, itemName: string, checked: boolean): Promise<void> {
+  /**
+   * Odhaczenie pozycji. Identyfikuje ją NAZWA I JEDNOSTKA, nie sama nazwa.
+   *
+   * Ten sam składnik potrafi stać na liście dwa razy w różnych jednostkach —
+   * arkusz podaje czosnek i „do smaku", i w ząbkach, a agregacja trzyma je
+   * osobno (200 g pomidorów to nie 200 ml passaty). Przy kluczu z samej nazwy
+   * odhaczenie jednej pozycji odhaczało obie, a lista miała dwa wiersze
+   * o tym samym `key` w Reakcie — z czego brał się duch pozycji, która została
+   * na ekranie po przebudowie listy.
+   */
+  async toggleItem(listId: Uuid, item: ShoppingItemRef, checked: boolean): Promise<void> {
     const list = await db.shoppingLists.get(listId)
     if (!list || list.deletedAt) return
 
-    const update = <T extends { name: string; checked: boolean }>(item: T): T =>
-      item.name === itemName ? { ...item, checked } : item
+    const target = shoppingItemKey(item)
+    const update = <T extends ShoppingItemRef & { checked: boolean }>(row: T): T =>
+      shoppingItemKey(row) === target ? { ...row, checked } : row
 
     await db.shoppingLists.put({
       ...list,

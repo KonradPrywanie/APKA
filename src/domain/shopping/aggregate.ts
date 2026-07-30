@@ -1,6 +1,7 @@
-import type { IsoDate, MealIngredient, ShoppingItem } from '../types'
+import type { IsoDate, MealIngredient, ShoppingItem, ShoppingItemSource } from '../types'
 import { normalize } from '../text'
 import { aisleFor, aisleRank } from './aisles'
+import { canonicalIngredientName, dropFromShoppingList } from './canonical'
 
 /**
  * Minimalny kształt wejścia — sama lista składników.
@@ -12,6 +13,11 @@ import { aisleFor, aisleRank } from './aisles'
  */
 export interface IngredientSource {
   ingredients: readonly MealIngredient[]
+  /**
+   * Przepis, z którego pochodzą składniki — do pokazania „skąd to jest"
+   * przy pozycji listy. Opcjonalny, bo agregacja działa też bez niego.
+   */
+  recipeId?: string
 }
 
 export interface DaySource {
@@ -41,6 +47,7 @@ interface Bucket {
   name: string
   unit: ShoppingItem['unit']
   amount: number | null
+  sources: ShoppingItemSource[]
 }
 
 /**
@@ -145,18 +152,20 @@ export function isSeasoning(name: string): boolean {
 /**
  * Buduje listę zakupów z tygodnia jadłospisu.
  *
- * Sumujemy po ZNORMALIZOWANEJ nazwie i jednostce. Normalizacja scala
- * „Oliwa z oliwek" z „oliwa z oliwek", ale świadomie NIE scala „Oliwa"
- * z „Oliwa z oliwek" — to mogą być dwie różne butelki, a łączenie nazw
- * po podobieństwie prowadziłoby do sumowania rzeczy, których nikt nie kazał
- * łączyć. Jednostka wchodzi do klucza, bo 200 g pomidorów i 200 ml passaty
- * to nie ta sama pozycja.
+ * Sumujemy po nazwie KANONICZNEJ i jednostce (`canonicalIngredientName`).
+ * Wcześniej kluczem była sama nazwa znormalizowana, więc „Oliwa" i „Oliwa
+ * z oliwek", „Ziemniak" i „Ziemniaki", „Jajko" i „Jajko ugotowane" stawały na
+ * liście jako osobne pozycje, każda z częścią tygodniowej ilości. Które nazwy
+ * znaczą to samo, a które tylko podobnie, rozstrzyga tabela w `canonical.ts` —
+ * z wypisanymi wyjątkami (ryż suchy a ugotowany, łosoś świeży a wędzony).
+ * Jednostka zostaje w kluczu, bo 200 g pomidorów i 200 ml passaty to nie ta
+ * sama pozycja.
  *
- * Składniki bez podanej ilości (czosnek, sok z cytryny, erytrytol) ZOSTAJĄ
+ * Składniki bez podanej ilości (sok z cytryny, koper, erytrytol) ZOSTAJĄ
  * na liście — to nadal rzeczy do kupienia, tylko bez gramatury. Pokazujemy je
  * w swoim dziale z adnotacją „do smaku", zamiast odsyłać do osobnej sekcji
  * „zapas": przy zakupach liczy się półka w sklepie, nie to, czy przepis podał
- * gramaturę.
+ * gramaturę. Wyjątkiem jest czosnek — patrz `dropFromShoppingList`.
  */
 export function buildShoppingList(input: BuildShoppingListInput): ShoppingListDraft {
   const buckets = new Map<string, Bucket>()
@@ -166,24 +175,41 @@ export function buildShoppingList(input: BuildShoppingListInput): ShoppingListDr
     for (const meal of day.meals) {
       for (const ingredient of meal.ingredients) {
         if (isSeasoning(ingredient.name)) continue
+        if (dropFromShoppingList(ingredient)) continue
 
-        const key = `${normalize(ingredient.name)}|${ingredient.unit}`
+        const name = canonicalIngredientName(ingredient.name)
+        const key = `${normalize(name)}|${ingredient.unit}`
+        const source: ShoppingItemSource = {
+          date: day.date,
+          amount: ingredient.amount,
+          ...(meal.recipeId ? { recipeId: meal.recipeId } : {}),
+        }
         const bucket = buckets.get(key)
 
         if (!bucket) {
           buckets.set(key, {
-            name: ingredient.name,
+            name,
             unit: ingredient.unit,
             amount: ingredient.amount,
+            sources: [source],
           })
           continue
         }
-        // Pozycja bez ilości pozostaje bez ilości — dopisanie do niej sumy
-        // z innego przepisu udawałoby wiedzę, której nie ma.
-        if (bucket.amount !== null && ingredient.amount !== null) {
-          bucket.amount += ingredient.amount
-        } else {
-          bucket.amount = null
+
+        bucket.sources.push(source)
+        /**
+         * Sumujemy ilości ZNANE, a pozycje „do smaku" po prostu pomijamy
+         * w sumie.
+         *
+         * Poprzednia reguła zerowała całą pozycję: jeden przepis bez gramatury
+         * kasował gramaturę pozostałych. Po scaleniu nazw robiło to szkodę —
+         * „Ogórek świeży 180 g" plus „Ogórek do smaku" pokazywało „do smaku",
+         * czyli mniej, niż wiemy. 180 g jest dolną granicą i to jest
+         * użyteczniejsze niż brak liczby; z których przepisów pochodzi, widać
+         * w `sources`.
+         */
+        if (ingredient.amount !== null) {
+          bucket.amount = (bucket.amount ?? 0) + ingredient.amount
         }
       }
     }
@@ -195,6 +221,7 @@ export function buildShoppingList(input: BuildShoppingListInput): ShoppingListDr
     unit: bucket.unit,
     category: aisleFor(bucket.name),
     checked: false,
+    sources: bucket.sources,
   }))
 
   items.sort(byNameInAisle)

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { Profile, RunPayload, SetLog, StrengthPayload } from '@/domain/types'
+import type { Profile, RunPayload, SetLog, ShoppingList, StrengthPayload } from '@/domain/types'
 import { macros } from '@/domain/calc/macros'
 import { DEFAULT_PLAN_WEEKS } from '@/domain/training/planGenerator'
 import { MissingPlanInputsError } from '@/domain/training/planInputs'
@@ -7,7 +7,8 @@ import { addDays, startOfWeek, todayIso } from '@/domain/dates'
 import { DIET_CATALOG, WORKOUT_EXERCISES_BY_ID, exercisePlacement } from '@/lib/catalog'
 import { normalize } from '@/domain/text'
 import { isSeasoning } from '@/domain/shopping/aggregate'
-import { db } from './db'
+import { canonicalIngredientName, dropFromShoppingList } from '@/domain/shopping/canonical'
+import { db, newId, stamp } from './db'
 import {
   bodyMeasurementRepo,
   mealLogRepo,
@@ -1260,13 +1261,19 @@ describe('dietRepo', () => {
     expect(signature(after)).not.toBe(signature(before))
 
     // I zgadza się co do grama z tym, co jest w zapisanych posiłkach.
+    // Klucz po nazwie KANONICZNEJ, bo lista sumuje „Banan" z „Banan dojrzały"
+    // i „Oliwę" z „Oliwą z oliwek" — patrz `domain/shopping/canonical.ts`.
     const expected = new Map<string, number | null>()
     for (const m of await dietRepo.mealsForWeek(START)) {
       for (const ing of m.ingredients) {
-        const key = `${normalize(ing.name)}|${ing.unit}`
+        if (dropFromShoppingList(ing)) continue
+        const key = `${normalize(canonicalIngredientName(ing.name))}|${ing.unit}`
         const current = expected.get(key)
-        if (ing.amount === null || current === null) expected.set(key, null)
-        else expected.set(key, (current ?? 0) + ing.amount)
+        if (ing.amount === null) {
+          if (!expected.has(key)) expected.set(key, null)
+        } else {
+          expected.set(key, (current ?? 0) + ing.amount)
+        }
       }
     }
     for (const item of after.items) {
@@ -1458,18 +1465,47 @@ describe('shoppingRepo', () => {
     const list = await shoppingRepo.build(START)
     const target = list.items[0]!
 
-    await shoppingRepo.toggleItem(list.id, target.name, true)
+    await shoppingRepo.toggleItem(list.id, target, true)
     const rebuilt = await shoppingRepo.build(START)
 
     expect(rebuilt.id).toBe(list.id)
     expect(rebuilt.items.find((i) => i.name === target.name)?.checked).toBe(true)
   })
 
+  it('KRYTYCZNE: odhaczenie trafia w jedną pozycję, nie we wszystkie o tej nazwie', async () => {
+    /**
+     * Ten sam składnik potrafi stać na liście dwa razy w różnych jednostkach —
+     * arkusz podaje czosnek i „do smaku", i w ząbkach. Przy kluczu z samej
+     * nazwy odhaczenie jednej pozycji odhaczało obie, a lista renderowała dwa
+     * wiersze o tym samym `key` w Reakcie: po przebudowie zostawał na ekranie
+     * duch pozycji, której już nie było w bazie.
+     */
+    const now = stamp()
+    const list: ShoppingList = {
+      id: newId(),
+      weekStart: startOfWeek(START),
+      items: [
+        { name: 'Czosnek', amount: null, unit: 'g', category: 'Owoce i warzywa', checked: false },
+        { name: 'Czosnek', amount: 2, unit: 'piece', category: 'Owoce i warzywa', checked: false },
+      ],
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    }
+    await db.shoppingLists.put(list)
+
+    await shoppingRepo.toggleItem(list.id, { name: 'Czosnek', unit: 'piece' }, true)
+
+    const after = await shoppingRepo.forWeek(START)
+    expect(after?.items.find((i) => i.unit === 'piece')?.checked).toBe(true)
+    expect(after?.items.find((i) => i.unit === 'g')?.checked).toBe(false)
+  })
+
   it('odznaczenie wszystkiego czyści stan', async () => {
     const profile = await seedProfile()
     await dietRepo.generateWeek(profile, START, TARGETS)
     const list = await shoppingRepo.build(START)
-    await shoppingRepo.toggleItem(list.id, list.items[0]!.name, true)
+    await shoppingRepo.toggleItem(list.id, list.items[0]!, true)
     await shoppingRepo.clearChecks(list.id)
 
     const after = await shoppingRepo.forWeek(START)

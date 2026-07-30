@@ -1,4 +1,5 @@
 import type { PlannedSession, RunPayload, StrengthPayload, SwimPayload, Unit } from '@/domain/types'
+import { breadSlices } from '@/domain/shopping/canonical'
 import { SESSION_TYPE_LABELS } from './labels'
 
 const FOCUS_LABELS: Record<StrengthPayload['focus'], string> = {
@@ -107,6 +108,18 @@ export function formatDayMonth(isoDate: string): string {
 }
 
 /**
+ * `2026-08-05` → `śr 5 sie`.
+ *
+ * Dzień tygodnia z datą, bo przy liście zakupów liczy się „na kiedy", a sama
+ * data nie mówi, czy to dzień siłowni, czy weekend.
+ */
+export function formatWeekday(isoDate: string): string {
+  return formatIso(isoDate, { weekday: 'short', day: 'numeric', month: 'short' })
+    .replace(/\./g, '')
+    .replace(',', '')
+}
+
+/**
  * Zakres tygodnia: `1 sie – 7 sie`.
  *
  * Numer tygodnia sam nie mówi, o który odcinek kalendarza chodzi, a tydzień tej
@@ -133,6 +146,29 @@ export function formatIngredientAmount(ingredient: {
   if (ingredient.amount === null) return ingredient.label || 'do smaku'
   const value = amountText(ingredient.amount)
   return ingredient.unit === 'piece' ? `${value} szt` : `${value} ${ingredient.unit}`
+}
+
+/**
+ * Ilość na liście zakupów — z kromkami przy chlebie.
+ *
+ * „Chleb razowy 245 g" jest prawdą, której nikt nie użyje: chleb kupuje się
+ * w bochenkach, a odmierza kromkami. Gramy zostają w nawiasie, bo to one są
+ * liczbą z przepisu i po nich widać, że pozycja się zsumowała.
+ * Przeliczenie i jego granice — patrz `breadSlices`.
+ */
+export function formatShoppingAmount(item: {
+  name: string
+  amount: number | null
+  unit: Unit
+  label?: string
+}): string {
+  const slices = breadSlices(item)
+  if (slices === null) return formatIngredientAmount(item)
+  // Połówka kromki to „0,5 kromki" — dopełniacz, nie mianownik ani liczba mnoga.
+  const sliceText = Number.isInteger(slices)
+    ? countLabel(slices, ['kromka', 'kromki', 'kromek'])
+    : `${amountText(slices)} kromki`
+  return `${sliceText} (${amountText(item.amount as number)} g)`
 }
 
 /**

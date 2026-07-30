@@ -10,7 +10,7 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **563/563 testów** w 14 plikach |
+| `npm test` | ✅ **575/575 testów** w 14 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
 | `npm run build` | ✅ 631 kB JS (188 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
@@ -18,8 +18,62 @@
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
 | **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 281 · `db/` 147 · `lib/` 50 · renderowanie UI 56.
+Rozkład testów: `domain/` 291 · `db/` 148 · `lib/` 50 · renderowanie UI 56.
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Zmiany 2026-07-30 (sesja trzynasta) — lista zakupów
+
+- [x] **Czosnek „do smaku" wypada z listy.** Czternaście przepisów podaje czosnek
+      bez gramatury, a pozycja „Czosnek — do smaku" nie mówi nic, czego kupujący
+      nie wie. Czosnek ZWAŻONY (arkusz podaje też „2 ząbki") zostaje, bo to
+      konkretna sztuka. Reguła jest wąska świadomie: koper, szczypiorek, natka
+      i sok z cytryny „do smaku" nadal są na liście — to pęczek albo butelka,
+      których może w domu nie być.
+- [x] **Warianty tej samej rzeczy sumują się w jedną pozycję**
+      (`domain/shopping/canonical.ts`). „Oliwa" + „Oliwa z oliwek",
+      „Ziemniak" + „Ziemniaki" + „Ziemniaki podgotowane", „Pierś z kurczaka"
+      + „grillowana" + „gotowana", „Jajko" + „Jajka" + „Jajko ugotowane" — plus
+      kilkadziesiąt par znalezionych przy przeglądaniu wszystkich 268 nazw
+      z arkusza (passata i przecier, feta pod czterema nazwami, mielony indyk pod
+      trzema, jogurt, mleko, bulion, borówki i jagody).
+      **Tabela, nie reguła morfologiczna** — i to jest tu decyzja: obcięcie
+      końcówek scaliłoby po cichu „Ryż ugotowany 150 g" z „Ryż basmati 60 g"
+      (ugotowany waży prawie trzy razy tyle), „Łosoś wędzony" z „Łosoś świeży",
+      „Ogórek kiszony" ze świeżym, „Pomidory suszone" z pomidorem. Te pary mają
+      test, który pilnuje, że NIE są scalane.
+      Osobny test sprawdza tabelę o arkusz: nazwa z literówką nic nie scala i nie
+      rzuca wyjątku, więc jedyną obroną jest porównanie z danymi. Od razu złapał
+      martwy wpis („Śmietanka" — w arkuszu jest tylko „Śmietanka 12%").
+- [x] **Chleb liczony w kromkach**: `6,5 kromki (230 g)`, przy 35 g na kromkę
+      (arkuszowe porcje 30, 40 i 70 g wychodzą wtedy na jedną, jedną i dwie).
+      Pieczywo chrupkie, bułki i tortille wyłączone — ich „kromka" waży coś
+      innego albo nie istnieje. Cała rodzina chlebów (chleb, razowy, żytni, żytni
+      razowy) to teraz jedna pozycja: cztery wiersze po jednej–trzech kromkach
+      dotyczyły jednego bochenka.
+- [x] **Przy każdej pozycji „Z czego to jest"** — rozwijana lista przepisów
+      z ilością i dniami, a po kliknięciu nazwy pełny przepis z arkusza
+      (składniki, przyprawy, wykonanie). Lista zakupów podawała sumę i nic więcej,
+      więc nie dawała odpowiedzi ani na „po co mi 240 g chleba", ani na „czego nie
+      ugotuję, jak tego nie kupię". Pochodzenie jest zapisane w `ShoppingItem.sources`;
+      listy zbudowane wcześniej go nie mają i po prostu nie pokazują rozwinięcia.
+      Rozwinięcie ma `print:hidden` — wydruk listy zostaje czysty.
+- [x] Reguła sumowania: pozycja „do smaku" **przestała kasować gramaturę**
+      pozostałych. Wcześniej jeden przepis bez ilości zerował całą pozycję;
+      po scaleniu nazw robiło to szkodę („Ogórek świeży 180 g" + „Ogórek do smaku"
+      = „do smaku", czyli mniej, niż wiemy).
+- [x] **Błąd znaleziony przy okazji: tożsamość pozycji to nazwa I JEDNOSTKA.**
+      Czosnek stoi na liście w gramach i w ząbkach, a `key` w Reakcie
+      i `toggleItem` stały na samej nazwie. Skutki były dwa: odhaczenie jednej
+      pozycji odhaczało obie, a duplikat klucza zostawiał na ekranie ducha
+      pozycji, której po przebudowie nie było już w bazie (widziałem to
+      w przeglądarce — „Czosnek do smaku" bez rozwinięcia obok „Czosnek 2,5 szt").
+      Jedno miejsce na tę tożsamość: `shoppingItemKey`.
+
+Efekt na tygodniu z aplikacji: **71 → 62 pozycje** (i 29 → 26 na starszym
+tygodniu), bez żadnej utraty informacji — nazwa z przepisu jest nadal w karcie
+posiłku i w rozwinięciu przy pozycji.
 
 ---
 
@@ -889,6 +943,10 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Brak materiału → „Szukaj wideo", nie podstawienie podobnego | wznosy bokiem to nie Y-Raise, a przy tym ćwiczeniu liczy się kąt ramion |
 | 2026-07-30 | Przypomnienia przez plik `.ics`, nie przez powiadomienia PWA | bez serwera aplikacja nie obudzi się w sobotę o 9:00; kalendarz telefonu robi to niezawodnie |
 | 2026-07-30 | Jedno wydarzenie z `RRULE` zamiast 12 wpisów | jedna pozycja do skasowania w kalendarzu zamiast dwunastu |
+| 2026-07-30 | Ujednolicanie nazw składników TABELĄ, nie regułą morfologiczną | „ryż ugotowany" waży trzy razy tyle co suchy, „łosoś wędzony" to inna półka — reguła scalałaby to po cichu |
+| 2026-07-30 | Test porównuje tabelę synonimów z arkuszem | wariant z literówką nie rzuca wyjątku, tylko nic nie scala; złapał martwy wpis od razu |
+| 2026-07-30 | Czosnek bez gramatury wypada, inne „do smaku" zostają | „Czosnek — do smaku" nie mówi nic nowego; pęczek kopru już tak |
+| 2026-07-30 | Tożsamość pozycji zakupowej = nazwa + jednostka | czosnek stoi w gramach i w ząbkach: jeden klucz odhaczał obie i zostawiał ducha w DOM |
 | 2026-07-30 | Różnorodność diety przez TWARDE wykluczenia, nie karę w koszcie | kara ginęła w koszcie makro: 14 dni jadłospisu to były 2 dni na przemian |
 | 2026-07-30 | Drabinka pięciu prób na dzień, pierwsza w tolerancji wygrywa | bramką projektu są makra; powtórzony przepis to nuda, dzień poza makrami to błąd |
 | 2026-07-30 | Kara `avoided` 0,4 → 2,0 | musi przeważać różnice wewnątrz tolerancji, inaczej nie robi nic |
