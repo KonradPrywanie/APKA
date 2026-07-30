@@ -1,9 +1,9 @@
-import type { IsoDate, MealIngredient, ShoppingItem, Unit } from '../types'
+import type { IsoDate, MealIngredient, ShoppingItem } from '../types'
 import { normalize } from '../text'
 import { aisleFor, aisleRank } from './aisles'
 
 /**
- * Minimalny kształt wejścia — sama lista składników plus przyprawy.
+ * Minimalny kształt wejścia — sama lista składników.
  *
  * Celowo NIE przyjmujemy `DietDay`: agregacja nie potrzebuje wiedzieć nic
  * o makro, przepisach ani odchyleniach. Dzięki temu ta sama funkcja obsługuje
@@ -12,8 +12,6 @@ import { aisleFor, aisleRank } from './aisles'
  */
 export interface IngredientSource {
   ingredients: readonly MealIngredient[]
-  /** Przyprawy z przepisu — bez gramatur, do sekcji „przyprawy i zapasy". */
-  spices?: readonly string[]
 }
 
 export interface DaySource {
@@ -23,14 +21,8 @@ export interface DaySource {
 
 export interface ShoppingListDraft {
   weekStart: IsoDate
-  /** Składniki z ilościami — to się kupuje na wagę. */
+  /** Wszystko do kupienia, pogrupowane po działach sklepu. */
   items: ShoppingItem[]
-  /**
-   * Przyprawy, zioła i składniki bez gramatury (czosnek, sok z cytryny,
-   * erytrytol). Na głównej liście tylko rozpraszają: „2 g soli" nikomu nie
-   * pomaga, a brak tej sekcji kazałby zgadywać, czym doprawić.
-   */
-  pantryItems: ShoppingItem[]
 }
 
 /** Adapter: wynik `solveWeek()` → wejście agregacji. */
@@ -47,8 +39,107 @@ export interface BuildShoppingListInput {
 
 interface Bucket {
   name: string
-  unit: Unit
+  unit: ShoppingItem['unit']
   amount: number | null
+}
+
+/**
+ * PRZYPRAWY NIE WCHODZĄ NA LISTĘ ZAKUPÓW.
+ *
+ * Decyzja użytkowniczki i widać, skąd się wzięła: kolumna „Pasujące przyprawy
+ * i zioła" z arkusza dawała ponad dwadzieścia pozycji w stylu „sól", „pieprz",
+ * „oregano", „bazylia świeża" — rzeczy, które albo są w domu, albo kupuje się
+ * raz na kwartał. Na liście tygodniowej były wyłącznie szumem między
+ * kilogramami mięsa i warzyw.
+ *
+ * Przyprawy nie znikają z aplikacji: zostają w karcie posiłku obok instrukcji,
+ * czyli tam, gdzie są potrzebne — przy garnku, nie w sklepie.
+ *
+ * WYJĄTEK: czosnek. Jest w przepisach składnikiem, nie doprawieniem, kupuje się
+ * go świeżego co tydzień i trafia do warzyw (`aisleFor` odsyła go do „Owoce
+ * i warzywa"). Dlatego lista terminów zawiera „czosnek granulowany", ale nie
+ * sam „czosnek".
+ */
+/**
+ * Dopasowanie po CAŁYM SŁOWIE, nie po fragmencie.
+ *
+ * Wyszło z podglądu listy zakupów: fragment „bazyli" wyrzucał „Pesto zielone
+ * bazyliowe" — słoik pesto, który trzeba kupić. Przy dopasowaniu po słowie
+ * „bazylia" zostaje przyprawą, a „bazyliowe" przymiotnikiem w nazwie produktu.
+ */
+const SEASONING_WORDS: readonly string[] = [
+  'sol',
+  'soli',
+  'pieprz',
+  'pieprzu',
+  'oregano',
+  'bazylia',
+  'bazylii',
+  'majeranek',
+  'majeranku',
+  'tymianek',
+  'tymianku',
+  'rozmaryn',
+  'rozmarynu',
+  'kminek',
+  'kminku',
+  'kmin',
+  'kolendra',
+  'kolendry',
+  'kurkuma',
+  'kurkumy',
+  'cynamon',
+  'cynamonu',
+  'wanilia',
+  'wanilii',
+  'chili',
+  'curry',
+  'papryczka',
+  'goździki',
+  'gozdziki',
+  'estragon',
+  'lubczyk',
+  'szafran',
+]
+
+/** Zwroty wielowyrazowe — tu fragment jest w porządku, bo jest długi i konkretny. */
+const SEASONING_PHRASES: readonly string[] = [
+  'ziele angielskie',
+  'lisc laurowy',
+  'liscie laurowe',
+  'ziola prowansalskie',
+  'ziola wloskie',
+  'zioła',
+  'przyprawa',
+  'przyprawy',
+  'papryka slodka',
+  'papryka wedzona',
+  'papryka ostra',
+  'papryka w proszku',
+  'galka muszkatolowa',
+  'czosnek granulowany',
+  'czosnek w proszku',
+  'cebula granulowana',
+  'slodzik',
+  'ksylitol',
+  'ekstrakt',
+  'sol morska',
+  'sol himalajska',
+  'sol czosnkowa',
+]
+
+/**
+ * Czy nazwa to przyprawa, której nie kupujemy tygodniowo.
+ *
+ * Czosnek jest wyjątkiem, o który poprosiła użytkowniczka: w przepisach jest
+ * składnikiem, kupuje się go świeżego i trafia do warzyw. Granulowany
+ * i w proszku to już doprawienie — te wypadają.
+ */
+export function isSeasoning(name: string): boolean {
+  const text = normalize(name)
+  if (SEASONING_PHRASES.some((phrase) => text.includes(phrase))) return true
+  const words = text.split(/[\s,()/]+/).filter(Boolean)
+  return words.some((word) => SEASONING_WORDS.includes(word))
 }
 
 /**
@@ -60,15 +151,22 @@ interface Bucket {
  * po podobieństwie prowadziłoby do sumowania rzeczy, których nikt nie kazał
  * łączyć. Jednostka wchodzi do klucza, bo 200 g pomidorów i 200 ml passaty
  * to nie ta sama pozycja.
+ *
+ * Składniki bez podanej ilości (czosnek, sok z cytryny, erytrytol) ZOSTAJĄ
+ * na liście — to nadal rzeczy do kupienia, tylko bez gramatury. Pokazujemy je
+ * w swoim dziale z adnotacją „do smaku", zamiast odsyłać do osobnej sekcji
+ * „zapas": przy zakupach liczy się półka w sklepie, nie to, czy przepis podał
+ * gramaturę.
  */
 export function buildShoppingList(input: BuildShoppingListInput): ShoppingListDraft {
   const buckets = new Map<string, Bucket>()
-  const spices = new Map<string, string>()
 
   for (const day of input.days) {
     if (!day) continue
     for (const meal of day.meals) {
       for (const ingredient of meal.ingredients) {
+        if (isSeasoning(ingredient.name)) continue
+
         const key = `${normalize(ingredient.name)}|${ingredient.unit}`
         const bucket = buckets.get(key)
 
@@ -88,66 +186,19 @@ export function buildShoppingList(input: BuildShoppingListInput): ShoppingListDr
           bucket.amount = null
         }
       }
-
-      for (const spice of meal.spices ?? []) {
-        /**
-         * Klucz niezależny od KOLEJNOŚCI SŁÓW.
-         *
-         * Arkusz zapisuje to samo na dwa sposoby („świeża bazylia" i „bazylia
-         * świeża"), a dwie takie pozycje obok siebie na liście wyglądają jak
-         * dwie różne rzeczy do kupienia. Sortowanie słów scala je, nie scalając
-         * przy tym „bazylii" z „bazylią suszoną" — to naprawdę różne produkty.
-         */
-        const key = normalize(spice).split(/\s+/).filter(Boolean).sort().join(' ')
-        if (key) spices.set(key, spice)
-      }
     }
   }
 
-  const items: ShoppingItem[] = []
-  const pantryItems: ShoppingItem[] = []
-
-  for (const bucket of buckets.values()) {
-    const item: ShoppingItem = {
-      name: bucket.name,
-      amount: bucket.amount === null ? null : round1(bucket.amount),
-      unit: bucket.unit,
-      category: aisleFor(bucket.name),
-      checked: false,
-    }
-    // Bez gramatury nie ma czego odmierzać — takie pozycje idą do zapasów.
-    if (item.amount === null) pantryItems.push(item)
-    else items.push(item)
-  }
-
-  /**
-   * Przyprawa, która jest już na liście jako składnik z gramaturą, nie wraca
-   * drugi raz.
-   *
-   * Arkusz potrafi wymienić to samo w dwóch kolumnach: „Kakao ciemne (10g)"
-   * w składnikach i „kakao" w przyprawach. Dwie pozycje o tej samej nazwie na
-   * jednej liście zakupów wyglądają jak błąd i kuszą, żeby kupić dwa razy.
-   */
-  const known = new Set(
-    [...buckets.values()].map((bucket) =>
-      normalize(bucket.name).split(/\s+/).filter(Boolean).sort().join(' '),
-    ),
-  )
-  for (const [key, spice] of spices) {
-    if (known.has(key)) continue
-    pantryItems.push({
-      name: spice,
-      amount: null,
-      unit: 'g',
-      category: 'Przyprawy i zioła',
-      checked: false,
-    })
-  }
+  const items: ShoppingItem[] = [...buckets.values()].map((bucket) => ({
+    name: bucket.name,
+    amount: bucket.amount === null ? null : round1(bucket.amount),
+    unit: bucket.unit,
+    category: aisleFor(bucket.name),
+    checked: false,
+  }))
 
   items.sort(byNameInAisle)
-  pantryItems.sort(byNameInAisle)
-
-  return { weekStart: input.weekStart, items, pantryItems }
+  return { weekStart: input.weekStart, items }
 }
 
 export interface ShoppingCategoryGroup {

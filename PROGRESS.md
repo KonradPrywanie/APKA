@@ -10,7 +10,7 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **530/530 testów** w 13 plikach |
+| `npm test` | ✅ **538/538 testów** w 13 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
 | `npm run build` | ✅ 631 kB JS (188 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
@@ -18,8 +18,63 @@
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
 | **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 254 · `db/` 145 · `lib/` 45 · renderowanie UI 56.
+Rozkład testów: `domain/` 262 · `db/` 147 · `lib/` 45 · renderowanie UI 56.
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Zmiany 2026-07-30 (sesja dziesiąta)
+
+Trzy zmiany zgłoszone przez użytkowniczkę, wszystkie przeklikane w przeglądarce.
+
+- [x] **PRZYPRAWY WYPADŁY Z LISTY ZAKUPÓW.** Kolumna „Pasujące przyprawy i zioła"
+      z arkusza dawała ponad dwadzieścia pozycji „do smaku" (sól, pieprz, oregano,
+      bazylia w trzech wariantach zapisu) — na liście tygodniowej były wyłącznie
+      szumem między kilogramami mięsa i warzyw. Przyprawy nie zniknęły z aplikacji:
+      zostają w karcie posiłku, obok instrukcji, czyli tam, gdzie są potrzebne.
+      Lista spadła z 50 do 29 pozycji.
+- [x] **Czosnek jest wyjątkiem i stoi w warzywach.** W przepisach jest składnikiem,
+      nie doprawieniem — kupuje się go świeżego co tydzień. „Czosnek granulowany"
+      i „czosnek w proszku" wypadają, bo to już przyprawy (`isSeasoning`).
+- [x] **Sekcja „zapas i przyprawy" ZNIKNĘŁA** razem z polem `ShoppingList.pantryItems`.
+      Składniki bez podanej gramatury (czosnek, sok z cytryny, erytrytol) stoją teraz
+      w swoim dziale z adnotacją „do smaku": przy zakupach liczy się półka w sklepie,
+      nie to, czy przepis podał gramaturę.
+- [x] **OBIAD POWTARZA SIĘ PRZEZ DWA KOLEJNE DNI** — ugotowane raz, zjedzone dwa
+      razy (`solveWeek({ lunchBatchDays })` + `pinnedMeals` w solverze). Pary liczą
+      się od początku tygodnia aplikacji: sob–nd, pon–wt, śr–czw; piątek zostaje sam,
+      bo tydzień ma siedem dni. Drugi dzień pary dostaje obiad jako slot USTALONY
+      (ten sam przepis i ta sama porcja co do grama), a posiłek po pracy i kolacja
+      dopasowują się do tego, co zostało z budżetu — powtarza się obiad, nie dzień.
+      Wiązanie idzie przez `cooking.prepStyle`: „gotuję na zapas" → dwa dni,
+      „gotuję codziennie" → każdy dzień inny. To pole po zmianie katalogu przepisów
+      nie miało żadnego wpływu na aplikację; teraz ma dokładnie ten jeden.
+- [x] **Karta obiadu mówi, KIEDY się gotuje** — „Ugotuj podwójną porcję: ten obiad
+      jest też na jutro" albo „Z wczorajszego gotowania — odgrzej porcję". Bez tego
+      powtórka wygląda jak pomyłka generatora, a nie jak plan.
+
+### Dwa błędy z PODGLĄDU, nie z testów
+
+Oba wyszły z oglądania wyniku — raz w konsoli, raz w przeglądarce:
+
+1. **Adnotacja „odgrzej" pojawiała się w dniu gotowania.** Liczyłem ją z porównania
+   przepisu z wczorajszym, a przy celu powyżej sufitu bazy solver wybiera to samo
+   danie w DWÓCH kolejnych parach — środa mówiła więc „odgrzej", choć jest dniem
+   gotowania. Teraz decyduje POZYCJA W TYGODNIU (parzysta/nieparzysta), a zgodność
+   przepisu jest tylko drugim warunkiem.
+2. **Filtr przypraw wyrzucał „Pesto zielone bazyliowe"** — fragment „bazyli" łapał
+   przymiotnik w nazwie słoika. Dopasowanie idzie teraz po CAŁYCH SŁOWACH, a zwroty
+   wielowyrazowe („papryka słodka", „ziele angielskie") zostały na liście fraz.
+   Sprawdzone na wszystkich 267 nazwach składników z arkusza: wypada 7, wszystkie
+   faktycznie są przyprawami.
+
+### Uwaga na sufit bazy
+
+Przy celu 1754 kcal (65 kg) jadłospis nie tylko schodzi ~160 kcal pod cel, ale też
+POWTARZA dania — bo tylko najcięższe z nich zbliżają się do celu. Callout na ekranie
+Diety mówi teraz o obu skutkach i podpowiada ręczny cel 1600 kcal, przy którym baza
+trafia w cel i odzyskuje różnorodność (sprawdzone podglądem: różne obiady w każdej
+parze dni, wszystkie dni w tolerancji).
 
 ---
 
@@ -737,6 +792,11 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Podmiana wariantu zapisuje się w planie | log wskazuje na `exerciseId`; bez podmiany progresja liczyłaby ciężar dla ćwiczenia, którego nie było |
 | 2026-07-30 | Dział sklepu po NAJDŁUŻSZYM trafieniu słowa | „ser" łapało „seler", a „mus" „musztardę" |
 | 2026-07-30 | Sufit bazy pokazywany w UI, nie obchodzony | poszerzenie skalowania zmieniłoby porcje trenera, a milczenie dawało „plan wykonany" przy 170 kcal deficytu |
+| 2026-07-30 | Przyprawy poza listą zakupów, czosnek zostaje | dwadzieścia parę pozycji „do smaku" było szumem; czosnek jest składnikiem, nie doprawieniem |
+| 2026-07-30 | Sekcja „zapas" usunięta, brak gramatury nie chowa pozycji | przy zakupach liczy się półka w sklepie, nie to, czy przepis podał gramaturę |
+| 2026-07-30 | Obiad na dwa dni wiązany przez `prepStyle` | pole po zmianie katalogu nie robiło nic; teraz znaczy dokładnie „gotuję raz na dwa dni" |
+| 2026-07-30 | Dzień pary gotowania liczony z POZYCJI W TYGODNIU | porównanie przepisu z wczorajszym mówiło „odgrzej" w dniu gotowania, gdy solver powtórzył danie w dwóch parach |
+| 2026-07-30 | Filtr przypraw po całych słowach | fragment „bazyli" wyrzucał „Pesto zielone bazyliowe" — słoik do kupienia |
 
 ## Znane długi techniczne
 

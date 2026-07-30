@@ -619,11 +619,18 @@ export interface ShoppingItem {
   checked: boolean
 }
 
+/**
+ * Lista zakupów na tydzień.
+ *
+ * Jedna sekcja pozycji, pogrupowana po działach sklepu. Osobnej sekcji
+ * „zapas i przyprawy" NIE MA: przyprawy nie wchodzą już na listę (zostają
+ * w karcie posiłku, przy instrukcji), a składniki bez gramatury stoją w swoim
+ * dziale z adnotacją „do smaku". Przy zakupach liczy się półka w sklepie,
+ * nie to, czy przepis podał gramaturę.
+ */
 export interface ShoppingList extends Syncable {
   weekStart: IsoDate
   items: ShoppingItem[]
-  /** Przyprawy i produkty zapasowe — osobna sekcja. */
-  pantryItems: ShoppingItem[]
   createdAt: IsoTimestamp
 }
 

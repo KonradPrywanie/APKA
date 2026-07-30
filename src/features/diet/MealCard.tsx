@@ -8,12 +8,15 @@ import { Badge, Button } from '@/components/ui'
 export function MealCard({
   meal,
   log,
+  note,
   onLog,
   onUnlog,
   onSubstitute,
 }: {
   meal: PlannedMeal
   log: MealLog | undefined
+  /** Adnotacja nad kartą — dziś używana do gotowania obiadu na dwa dni. */
+  note?: string | undefined
   /** Wynik jest ignorowany — interesuje nas tylko moment zakończenia. */
   onLog: () => void | Promise<unknown>
   onUnlog: () => void | Promise<unknown>
@@ -49,6 +52,7 @@ export function MealCard({
             {meal.computed.carbsG} W
             {recipe ? ` · ~${recipe.prepMinutes} min` : ''}
           </p>
+          {note && <p className="mt-1 text-sm text-[var(--color-accent)]">{note}</p>}
         </div>
         <Button
           variant={eaten ? 'ghost' : 'primary'}

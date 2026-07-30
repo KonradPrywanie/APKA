@@ -54,14 +54,14 @@ export function ShoppingScreen() {
         </Callout>
       ) : !data.list ? (
         <Card>
-          <SectionTitle hint="Ilości są sumowane z całego tygodnia i pokazane tak, jak są potrzebne — bez zaokrąglania do opakowań handlowych.">
+          <SectionTitle hint="Ilości są sumowane z całego tygodnia i pokazane tak, jak są potrzebne — bez zaokrąglania do opakowań handlowych. Przypraw na liście nie ma: są w karcie posiłku, przy instrukcji.">
             Lista nie została jeszcze zbudowana
           </SectionTitle>
           <BuildButton weekStart={weekStart} label="Zbuduj listę zakupów" />
         </Card>
       ) : (
         <>
-          <ListProgress items={[...data.list.items, ...data.list.pantryItems]} />
+          <ListProgress items={data.list.items} />
 
           {groupByCategory(data.list.items).map((group) => (
             <Card key={group.category}>
@@ -73,19 +73,6 @@ export function ShoppingScreen() {
               </div>
             </Card>
           ))}
-
-          {data.list.pantryItems.length > 0 && (
-            <Card>
-              <SectionTitle hint="Rzeczy, które zwykle są w domu. Sprawdź, czy nie kończą się zapasy.">
-                Zapas i przyprawy
-              </SectionTitle>
-              <div className="grid">
-                {data.list.pantryItems.map((item) => (
-                  <ItemRow key={item.name} listId={data.list!.id} item={item} />
-                ))}
-              </div>
-            </Card>
-          )}
 
           <div className="grid gap-2 print:hidden">
             <Button variant="ghost" onClick={() => window.print()}>

@@ -65,7 +65,7 @@ const RULES: readonly (readonly [string, readonly string[]])[] = [
       'musztarda', 'majonez', 'zurawina', 'dzem', 'mus ', 'ocet', 'bulion', 'kukurydza',
       // Dłuższe warianty pesto, żeby „bazylia" w nazwie nie przeniosła słoika
       // do warzyw — dopasowanie wygrywa NAJDŁUŻSZYM trafieniem.
-      'pesto zielone', 'pesto bazyliowe', 'salsa pomidorowa', 'sos teriyaki',
+      'pesto zielone', 'pesto bazyliowe', 'salsa pomidorowa', 'sos teriyaki', 'ocet jablkowy',
       'oliwki', 'pieprz zielony', 'ogorek kiszony', 'ogorek konserwowy', 'surowka',
       'buraczki', 'burak gotowany', 'teriyaki', 'pasta curry', 'czerwona pasta curry',
     ],

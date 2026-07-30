@@ -6,6 +6,7 @@ import { MissingPlanInputsError } from '@/domain/training/planInputs'
 import { addDays, startOfWeek, todayIso } from '@/domain/dates'
 import { DIET_CATALOG, WORKOUT_EXERCISES_BY_ID, exercisePlacement } from '@/lib/catalog'
 import { normalize } from '@/domain/text'
+import { isSeasoning } from '@/domain/shopping/aggregate'
 import { db } from './db'
 import {
   bodyMeasurementRepo,
@@ -1086,6 +1087,57 @@ describe('dietRepo', () => {
     expect(await dietRepo.mealsOnDate(START)).toHaveLength(3)
   })
 
+  /**
+   * Cel osiągalny dla bazy z arkusza — wyliczony tak, jak liczy go aplikacja.
+   *
+   * `TARGETS` w tym pliku to 2207 kcal, czyli grubo nad sufitem bazy przepisów.
+   * Przy takim celu solver bierze codziennie najcięższe dania i obiady powtarzają
+   * się SAME z siebie — na tym nie da się odróżnić gotowania na zapas od zbiegu
+   * okoliczności.
+   */
+  const BATCH_TARGETS = macros({ kcal: 1600, goal: 'cut', weightKg: 59, heightCm: 169 }).macros
+
+  /** Ile par kolejnych dni dzieli ten sam obiad. */
+  async function identicalLunchPairs(): Promise<number> {
+    const lunchOn = async (offset: number) =>
+      (await dietRepo.mealsOnDate(addDays(START, offset))).find((m) => m.slot === 'lunch')
+
+    let pairs = 0
+    for (const [first, second] of [
+      [0, 1],
+      [2, 3],
+      [4, 5],
+    ]) {
+      const a = await lunchOn(first as number)
+      const b = await lunchOn(second as number)
+      if (a && b && a.recipeId === b.recipeId) pairs++
+    }
+    return pairs
+  }
+
+  it('KRYTYCZNE: przy gotowaniu na zapas obiad powtarza się przez dwa dni', async () => {
+    const profile = await seedProfile({ cooking: { weekdayMinutes: 90, prepStyle: 'batch' } })
+    await dietRepo.generateWeek(profile, START, BATCH_TARGETS)
+
+    expect(await identicalLunchPairs()).toBe(3)
+
+    // Ta sama porcja co do grama — inaczej nie da się ugotować raz na dwa dni.
+    const first = (await dietRepo.mealsOnDate(START)).find((m) => m.slot === 'lunch')
+    const second = (await dietRepo.mealsOnDate(addDays(START, 1))).find((m) => m.slot === 'lunch')
+    expect(second?.ingredients).toEqual(first?.ingredients)
+    expect(second?.computed).toEqual(first?.computed)
+  })
+
+  it('KRYTYCZNE: bez gotowania na zapas obiady się nie powtarzają', async () => {
+    // Ten sam cel i ta sama baza — różni się WYŁĄCZNIE `prepStyle`, więc każda
+    // różnica w wyniku bierze się z tego pola. Bez tego testu wiązanie
+    // `prepStyle` → powtarzanie obiadu można usunąć i nic nie zaprotestuje.
+    const profile = await seedProfile({ cooking: { weekdayMinutes: 90, prepStyle: 'daily' } })
+    await dietRepo.generateWeek(profile, START, BATCH_TARGETS)
+
+    expect(await identicalLunchPairs()).toBeLessThan(3)
+  })
+
   it('każdy posiłek ma zamrożone gramatury i makro', async () => {
     const profile = await seedProfile()
     await dietRepo.generateWeek(profile, START, TARGETS)
@@ -1201,7 +1253,7 @@ describe('dietRepo', () => {
     // Ta sama lista (to samo id), ale zawartość odpowiada nowemu jadłospisowi.
     expect(after.id).toBe(before.id)
     const signature = (list: typeof after) =>
-      [...list.items, ...list.pantryItems]
+      list.items
         .map((i) => `${i.name}:${i.amount}`)
         .sort()
         .join('|')
@@ -1396,8 +1448,8 @@ describe('shoppingRepo', () => {
 
     expect(list.weekStart).toBe(startOfWeek(START))
     expect(list.items.length).toBeGreaterThan(0)
-    expect(list.pantryItems.length).toBeGreaterThan(0)
-    expect(list.items.every((i) => (i.amount ?? 0) > 0)).toBe(true)
+    // Przypraw na liście nie ma — zostały w karcie posiłku.
+    expect(list.items.every((i) => !isSeasoning(i.name))).toBe(true)
   })
 
   it('przebudowa zachowuje odhaczone pozycje', async () => {

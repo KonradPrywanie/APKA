@@ -13,7 +13,7 @@ import { mealLogRepo } from '@/db/repositories'
 import { shoppingRepo } from '@/db/shoppingRepo'
 import { RECIPES_BY_ID } from '@/lib/catalog'
 import { MEAL_SLOT_LABELS } from '@/lib/labels'
-import { startOfWeek } from '@/domain/dates'
+import { addDays, isoWeekday, startOfWeek, weekOrderIndex } from '@/domain/dates'
 import { pl } from '@/lib/format'
 import {
   Button,
@@ -44,11 +44,20 @@ export function DietDayPanel({
   const [snackOpen, setSnackOpen] = useState(false)
 
   const data = useLiveQuery(async () => {
-    const [meals, logs] = await Promise.all([
+    /**
+     * Sąsiednie dni czytamy po to, żeby powiedzieć, KIEDY się gotuje.
+     *
+     * Obiad powtarza się przez dwa dni (gotowanie na zapas), a bez tej adnotacji
+     * powtórka wygląda jak pomyłka generatora — zamiast jak plan: dziś ugotuj
+     * podwójną porcję, jutro odgrzej.
+     */
+    const [meals, logs, yesterday, tomorrow] = await Promise.all([
       dietRepo.mealsOnDate(date),
       mealLogRepo.byDate(date),
+      dietRepo.mealsOnDate(addDays(date, -1)),
+      dietRepo.mealsOnDate(addDays(date, 1)),
     ])
-    return { meals, logs }
+    return { meals, logs, yesterday, tomorrow }
   }, [date])
 
   if (!data) return <Spinner />
@@ -86,6 +95,31 @@ export function DietDayPanel({
     data.meals.reduce((sum, meal) => sum + meal.computed.kcal, 0) + SWEET_SNACK.kcal
   const shortfall = targets.kcal - plannedKcal
 
+  /**
+   * Który dzień pary gotowania to dzisiaj.
+   *
+   * Decyduje POZYCJA W TYGODNIU, nie samo porównanie przepisów. Pary liczą się
+   * od początku tygodnia aplikacji (soboty): 0–1, 2–3, 4–5, a siódmy dzień
+   * zostaje sam. Sama zgodność przepisu z wczorajszym nie wystarcza, bo przy
+   * ciasnym celu solver potrafi wybrać to samo danie w DWÓCH kolejnych parach —
+   * i środa mówiła wtedy „odgrzej", choć jest dniem gotowania.
+   *
+   * Porównanie przepisu zostaje jako drugi warunek: adnotacja pojawia się tylko
+   * wtedy, gdy dania faktycznie są te same (jadłospis mógł zostać ręcznie
+   * podmieniony na jednym dniu z pary).
+   */
+  const lunchId = bySlot.get('lunch')?.recipeId
+  const sameLunch = (meals: readonly PlannedMeal[]) =>
+    lunchId !== undefined && meals.some((m) => m.slot === 'lunch' && m.recipeId === lunchId)
+
+  const secondDayOfPair = weekOrderIndex(isoWeekday(date)) % 2 === 1
+  const batchNote =
+    secondDayOfPair && sameLunch(data.yesterday)
+      ? 'Z wczorajszego gotowania — odgrzej porcję.'
+      : !secondDayOfPair && sameLunch(data.tomorrow)
+        ? 'Ugotuj podwójną porcję: ten obiad jest też na jutro.'
+        : undefined
+
   return (
     <div className="grid gap-4">
       <ConsumedCard logs={data.logs} targets={targets} />
@@ -94,8 +128,10 @@ export function DietDayPanel({
         <Callout tone="warn" title={`Jadłospis daje ${plannedKcal} z ${targets.kcal} kcal`}>
           Brakuje {shortfall} kcal. Arkusz przepisów jest planem na około 1600 kcal dziennie
           i porcje skalujemy najwyżej o 20%, więc przy wyższym celu baza nie ma czym dobić.
-          Możesz dojeść poza planem („Zjadłem coś innego") albo ustawić ręczny cel kaloryczny
-          w profilu.
+          Drugi skutek tego samego sufitu: dania zaczynają się powtarzać, bo tylko najcięższe
+          z nich zbliżają się do celu. Możesz dojeść poza planem („Zjadłem coś innego") albo
+          ustawić ręczny cel kaloryczny 1600 kcal w profilu — wtedy jadłospis trafia w cel
+          i odzyskuje różnorodność.
         </Callout>
       )}
 
@@ -124,6 +160,7 @@ export function DietDayPanel({
             <MealCard
               key={meal.id}
               meal={meal}
+              note={slot === 'lunch' ? batchNote : undefined}
               log={logByPlannedId.get(meal.id)}
               onLog={() => mealLogRepo.logFromPlan(date, slot, meal.id, meal.computed)}
               onUnlog={async () => {

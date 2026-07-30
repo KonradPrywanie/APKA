@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { RECIPES } from '@/data/recipes'
 import { normalize } from '../text'
 import { solveWeek, type DietCatalog, type DietDay } from '../diet/solver'
-import { buildShoppingList, dietWeekToDays, groupByCategory, type DaySource } from './aggregate'
+import {
+  buildShoppingList,
+  dietWeekToDays,
+  groupByCategory,
+  isSeasoning,
+  type DaySource,
+} from './aggregate'
 import { aisleFor, AISLE_ORDER } from './aisles'
 
 const CATALOG: DietCatalog = { recipes: RECIPES }
@@ -24,17 +30,14 @@ function weekFor(seedBase: string, kcal = 1450) {
   })
 }
 
-/** Tydzień z przyprawami dołożonymi z katalogu — tak samo jak robi to repozytorium. */
-function daysWithSpices(week: ReturnType<typeof weekFor>): DaySource[] {
+/** Dni tygodnia jako wejście agregacji — tak samo jak robi to repozytorium. */
+function daysOf(week: ReturnType<typeof weekFor>): DaySource[] {
   const out: DaySource[] = []
   for (const { date, day } of week) {
     if (!day) continue
     out.push({
       date,
-      meals: (day as DietDay).meals.map((meal) => ({
-        ingredients: meal.ingredients,
-        spices: RECIPES.find((r) => r.id === meal.recipeId)?.spices ?? [],
-      })),
+      meals: (day as DietDay).meals.map((meal) => ({ ingredients: meal.ingredients })),
     })
   }
   return out
@@ -79,13 +82,14 @@ describe('działy sklepu', () => {
 
 describe('buildShoppingList', () => {
   const week = weekFor('zakupy')
-  const list = buildShoppingList({ weekStart: '2026-08-01', days: daysWithSpices(week) })
+  const list = buildShoppingList({ weekStart: '2026-08-01', days: daysOf(week) })
 
   it('sumuje ten sam składnik z całego tygodnia', () => {
     const expected = new Map<string, number | null>()
     for (const { day } of week) {
       for (const meal of (day as DietDay | null)?.meals ?? []) {
         for (const ing of meal.ingredients) {
+          if (isSeasoning(ing.name)) continue
           const key = `${normalize(ing.name)}|${ing.unit}`
           const current = expected.get(key)
           if (ing.amount === null || current === null) expected.set(key, null)
@@ -94,38 +98,96 @@ describe('buildShoppingList', () => {
       }
     }
 
-    for (const item of [...list.items, ...list.pantryItems]) {
+    for (const item of list.items) {
       const key = `${normalize(item.name)}|${item.unit}`
-      if (!expected.has(key)) continue // przyprawy, których nie ma w składnikach
       const sum = expected.get(key)
       if (sum === null) expect(item.amount, item.name).toBeNull()
       else expect(item.amount, item.name).toBeCloseTo(sum as number, 1)
     }
+    expect(list.items).toHaveLength(expected.size)
   })
 
   it('nie dubluje pozycji', () => {
-    const keys = [...list.items, ...list.pantryItems].map((i) => `${normalize(i.name)}|${i.unit}`)
+    const keys = list.items.map((i) => `${normalize(i.name)}|${i.unit}`)
     expect(new Set(keys).size).toBe(keys.length)
   })
 
-  it('KRYTYCZNE: pozycje bez gramatury idą do zapasów, nie na wagę', () => {
+  it('KRYTYCZNE: przypraw NIE MA na liście zakupów', () => {
+    // Kolumna „Pasujące przyprawy i zioła" z arkusza dawała ponad dwadzieścia
+    // pozycji „do smaku" — sól, pieprz, oregano, bazylia. Zostają w karcie
+    // posiłku, przy instrukcji, bo tam są potrzebne.
     for (const item of list.items) {
-      expect(item.amount, item.name).not.toBeNull()
-      expect(item.amount as number, item.name).toBeGreaterThan(0)
+      expect(isSeasoning(item.name), item.name).toBe(false)
     }
-    for (const item of list.pantryItems) {
-      expect(item.amount, item.name).toBeNull()
+    const names = list.items.map((i) => normalize(i.name))
+    for (const seasoning of ['sol', 'pieprz czarny', 'oregano', 'majeranek', 'cynamon']) {
+      expect(names, seasoning).not.toContain(seasoning)
     }
+    expect(list.items.some((i) => i.category === 'Przyprawy i zioła')).toBe(false)
   })
 
-  it('przyprawy z przepisów trafiają na listę jako osobny dział', () => {
-    const spices = list.pantryItems.filter((i) => i.category === 'Przyprawy i zioła')
-    expect(spices.length).toBeGreaterThan(3)
-    // Przyprawy są z arkusza, nie wymyślone — każda musi wystąpić w przepisie.
-    const fromRecipes = new Set(RECIPES.flatMap((r) => r.spices.map(normalize)))
-    for (const spice of spices) {
-      expect(fromRecipes.has(normalize(spice.name)), spice.name).toBe(true)
-    }
+  it('KRYTYCZNE: filtr przypraw dopasowuje CAŁE SŁOWA, nie fragmenty', () => {
+    /**
+     * Wyszło z podglądu listy w przeglądarce: fragment „bazyli" wyrzucał „Pesto
+     * zielone bazyliowe" — słoik, który trzeba kupić. Przy dopasowaniu po słowie
+     * „bazylia" jest przyprawą, a „bazyliowe" przymiotnikiem w nazwie produktu.
+     */
+    expect(isSeasoning('Bazylia świeża')).toBe(true)
+    expect(isSeasoning('Świeża bazylia')).toBe(true)
+    expect(isSeasoning('Pesto zielone bazyliowe')).toBe(false)
+    expect(isSeasoning('Papryka czerwona')).toBe(false)
+    expect(isSeasoning('Papryka słodka')).toBe(true)
+    expect(isSeasoning('Sos sojowy')).toBe(false)
+    expect(isSeasoning('Serek wiejski ze szczypiorkiem')).toBe(false)
+
+    // Cały arkusz: filtr ma odsiewać jednostki, nie dziesiątki pozycji.
+    const names = [...new Set(RECIPES.flatMap((r) => r.ingredients.map((i) => i.name)))]
+    const dropped = names.filter(isSeasoning)
+    expect(dropped.length).toBeGreaterThan(0)
+    expect(dropped.length, dropped.join(', ')).toBeLessThan(15)
+  })
+
+  it('KRYTYCZNE: czosnek zostaje i stoi w warzywach', () => {
+    // Jedyny wyjątek od usunięcia przypraw: czosnek jest składnikiem, kupuje się
+    // go świeżego co tydzień. Granulowany — już nie, to doprawienie.
+    expect(isSeasoning('Czosnek')).toBe(false)
+    expect(isSeasoning('czosnek granulowany')).toBe(true)
+    expect(aisleFor('Czosnek')).toBe('Owoce i warzywa')
+
+    const garlic = buildShoppingList({
+      weekStart: '2026-08-01',
+      days: [
+        {
+          date: '2026-08-01',
+          meals: [{ ingredients: [{ name: 'Czosnek', amount: null, unit: 'g' as const }] }],
+        },
+      ],
+    })
+    expect(garlic.items).toHaveLength(1)
+    expect(garlic.items[0]?.category).toBe('Owoce i warzywa')
+  })
+
+  it('składniki bez gramatury zostają na liście, w swoim dziale', () => {
+    // „Ogórek" i „Sos sojowy" bez podanej ilości to nadal rzeczy do kupienia —
+    // nie ma powodu ich chować ani wymyślać im gramatury.
+    const noAmount = buildShoppingList({
+      weekStart: '2026-08-01',
+      days: [
+        {
+          date: '2026-08-01',
+          meals: [
+            {
+              ingredients: [
+                { name: 'Ogórek', amount: null, unit: 'g' as const },
+                { name: 'Sos sojowy', amount: null, unit: 'ml' as const },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    expect(noAmount.items.map((i) => i.name).sort()).toEqual(['Ogórek', 'Sos sojowy'])
+    expect(noAmount.items.every((i) => i.amount === null)).toBe(true)
   })
 
   it('pusty tydzień daje pustą listę, nie wyjątek', () => {
@@ -134,7 +196,6 @@ describe('buildShoppingList', () => {
       days: dietWeekToDays([{ date: '2026-08-01', day: null }]),
     })
     expect(empty.items).toEqual([])
-    expect(empty.pantryItems).toEqual([])
   })
 
   it('lista tygodniowa ma sensowną skalę — kilka kilogramów, nie kilkaset gramów', () => {
@@ -155,7 +216,7 @@ describe('buildShoppingList', () => {
 describe('groupByCategory', () => {
   const list = buildShoppingList({
     weekStart: '2026-08-01',
-    days: daysWithSpices(weekFor('grupy', 1400)),
+    days: daysOf(weekFor('grupy', 1400)),
   })
 
   it('grupuje bez gubienia pozycji', () => {

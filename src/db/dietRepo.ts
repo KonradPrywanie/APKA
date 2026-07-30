@@ -1,5 +1,6 @@
 import type { IsoDate, Macros, MealSlot, PlannedMeal, Profile, Uuid } from '@/domain/types'
 import {
+  BATCH_LUNCH_DAYS,
   findSubstitutes,
   MEAL_SLOTS,
   solveDay,
@@ -101,6 +102,11 @@ export const dietRepo = {
    * Istniejące posiłki w tym zakresie dat są usuwane miękko, nie nadpisywane —
    * `mealLogs` mogą się do nich odwoływać przez `plannedMealId`, a log jest
    * nienaruszalny.
+   *
+   * Przy gotowaniu na zapas (`cooking.prepStyle === 'batch'`) obiad powtarza się
+   * przez dwa kolejne dni — ugotowane raz, zjedzone dwa razy. To pole profilu
+   * po zmianie katalogu przepisów nie miało żadnego wpływu na aplikację; teraz
+   * ma dokładnie ten jeden, za to konkretny.
    */
   async generateWeek(
     profile: Profile,
@@ -113,6 +119,7 @@ export const dietRepo = {
       seedBase: `${profile.id}|${start}`,
       startDate: start,
       days: 7,
+      lunchBatchDays: profile.cooking.prepStyle === 'batch' ? BATCH_LUNCH_DAYS : 1,
     })
 
     const now = stamp()

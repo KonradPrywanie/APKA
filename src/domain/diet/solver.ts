@@ -39,6 +39,15 @@ export interface SolveDayInput {
   tolerance?: DietTolerance
   /** Przepisy z poprzedniego dnia — miękka kara za powtórzenie, nie zakaz. */
   avoidRecipeIds?: readonly string[]
+  /**
+   * Posiłki USTALONE z góry — solver ich nie wybiera, tylko układa wokół nich
+   * pozostałe slots.
+   *
+   * Tym mechanizmem działa gotowanie na zapas: obiad drugiego dnia jest
+   * dokładnie tym samym posiłkiem (ten sam przepis, ta sama porcja), co dnia
+   * pierwszego, a reszta dnia dopasowuje się do tego, co zostało z budżetu.
+   */
+  pinnedMeals?: Partial<Record<MealSlot, ScaledMeal>>
 }
 
 export interface DietDeviation {
@@ -135,7 +144,12 @@ export function solveDay(input: SolveDayInput): DietDay | null {
   const pool = eligibleRecipes(input.catalog.recipes, input.restrictions)
   if (pool.length === 0) return null
 
-  const slotOptions = MEAL_SLOTS.map((slot) => buildSlotOptions(slot, pool))
+  // Slot ustalony z góry ma dokładnie jedną opcję — spadek współrzędnych nie ma
+  // wtedy czego w nim wybierać, a pozostałe slots układają się wokół niego.
+  const slotOptions = MEAL_SLOTS.map((slot) => {
+    const pinned = input.pinnedMeals?.[slot]
+    return pinned ? [pinned] : buildSlotOptions(slot, pool)
+  })
   if (slotOptions.some((options) => options.length === 0)) return null
 
   const ctx = costContextFrom(input)
@@ -209,32 +223,72 @@ export interface PlannedDietDay {
   day: DietDay | null
 }
 
-export interface SolveWeekInput extends Omit<SolveDayInput, 'seed' | 'avoidRecipeIds'> {
+export interface SolveWeekInput
+  extends Omit<SolveDayInput, 'seed' | 'avoidRecipeIds' | 'pinnedMeals'> {
   startDate: IsoDate
   /** Ziarno bazowe; na każdy dzień doklejamy datę. */
   seedBase: string
   days?: number
+  /**
+   * Ile kolejnych dni dzieli TEN SAM obiad. 1 = każdy dzień inny, 2 = gotowanie
+   * na dwa dni. Patrz `BATCH_LUNCH_DAYS`.
+   */
+  lunchBatchDays?: number
 }
 
 /**
- * Jadłospis na tydzień. Każdy dzień unika przepisów z dnia poprzedniego —
- * miękko, przez funkcję kosztu, żeby przy wąskiej bazie przepisów
- * nie zablokować rozwiązania.
+ * Ile dni „na zapas" gotuje się obiad przy `prepStyle: 'batch'`.
+ *
+ * Dwa: gotujesz raz, jesz dwa razy. Prośba użytkowniczki i najczęstszy sposób
+ * pracy z jednym garnkiem — trzy dni tego samego obiadu to już nuda, a jeden
+ * dzień oznacza gotowanie codziennie.
+ */
+export const BATCH_LUNCH_DAYS = 2
+
+/**
+ * Jadłospis na tydzień.
+ *
+ * Dwie reguły dnia na dzień:
+ *
+ *  1. **Obiad powtarza się przez `lunchBatchDays` kolejnych dni** — dokładnie
+ *     ten sam przepis w tej samej porcji, żeby dało się ugotować raz. Drugi
+ *     dzień pary dostaje go jako slot USTALONY (`pinnedMeals`), a posiłek po
+ *     pracy i kolacja dopasowują się do tego, co zostało z dziennego budżetu.
+ *     Dlatego para dni nie jest identyczna — powtarza się obiad, nie dzień.
+ *  2. **Poza obiadem każdy dzień unika przepisów z dnia poprzedniego** —
+ *     miękko, przez funkcję kosztu, żeby przy wąskiej bazie nie zablokować
+ *     rozwiązania.
  */
 export function solveWeek(input: SolveWeekInput): PlannedDietDay[] {
   const dayCount = input.days ?? 7
+  const batch = Math.max(1, Math.floor(input.lunchBatchDays ?? 1))
   const out: PlannedDietDay[] = []
   let previous: string[] = []
+  let batchLunch: ScaledMeal | null = null
 
   for (let i = 0; i < dayCount; i++) {
     const date = addDays(input.startDate, i)
+    // Pierwszy dzień każdej porcji gotowania wybiera obiad; kolejne go dziedziczą.
+    const startsBatch = i % batch === 0
+    const pinnedLunch = startsBatch ? null : batchLunch
+
     const day = solveDay({
       ...input,
       seed: `${input.seedBase}|${date}`,
       avoidRecipeIds: previous,
+      ...(pinnedLunch ? { pinnedMeals: { lunch: pinnedLunch } } : {}),
     })
+
     out.push({ date, day })
-    previous = day ? day.meals.map((m) => m.recipeId) : []
+    if (startsBatch) batchLunch = day?.meals.find((meal) => meal.slot === 'lunch') ?? null
+    /**
+     * Do listy „unikaj" nie wchodzi obiad z pary.
+     *
+     * Inaczej drugi dzień dostawałby karę za to, o co właśnie prosiliśmy —
+     * a przy trzeciej i czwartej porcji gotowania kara odpychałaby solver
+     * od dopiero ugotowanego dania.
+     */
+    previous = day ? day.meals.filter((m) => m.slot !== 'lunch').map((m) => m.recipeId) : []
   }
 
   return out

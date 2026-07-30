@@ -644,10 +644,15 @@ describe('ekran Zakupy', () => {
 
     renderAt('/zakupy')
     expect(await screen.findByText('Lista zakupów')).toBeDefined()
-    expect(
-      screen.getByText(`0 z ${list.items.length + list.pantryItems.length} pozycji`),
-    ).toBeDefined()
-    expect(screen.getByText('Zapas i przyprawy')).toBeDefined()
+    expect(screen.getByText(`0 z ${list.items.length} pozycji`)).toBeDefined()
+
+    // KRYTYCZNE: sekcji z przyprawami nie ma, a czosnek stoi w warzywach.
+    expect(screen.queryByText('Zapas i przyprawy')).toBeNull()
+    expect(screen.queryByText('Przyprawy i zioła')).toBeNull()
+    expect(screen.getByText('Owoce i warzywa')).toBeDefined()
+    for (const item of list.items) {
+      expect(item.category, item.name).not.toBe('Przyprawy i zioła')
+    }
   })
 })
 

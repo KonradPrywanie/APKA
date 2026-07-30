@@ -5,7 +5,6 @@ import {
   type IngredientSource,
 } from '@/domain/shopping/aggregate'
 import { startOfWeek } from '@/domain/dates'
-import { RECIPES_BY_ID } from '@/lib/catalog'
 import { alive, db, newId, stamp } from './db'
 import { dietRepo } from './dietRepo'
 
@@ -26,20 +25,17 @@ export const shoppingRepo = {
     const start = startOfWeek(weekStart)
     const meals = await dietRepo.mealsForWeek(start)
 
+    /**
+     * Przypraw z przepisów TU NIE MA i to jest celowe.
+     *
+     * Lista zakupów bierze wyłącznie składniki z gramaturami (plus te, których
+     * przepis nie zważył). Kolumna „Pasujące przyprawy i zioła" żyje w karcie
+     * posiłku, obok instrukcji — tam jest potrzebna. Na liście tygodniowej
+     * dawała dwadzieścia parę pozycji „do smaku" między kilogramami mięsa.
+     */
     const byDate = new Map<IsoDate, IngredientSource[]>()
     for (const meal of meals) {
-      /**
-       * Przyprawy dokładamy Z KATALOGU po `recipeId`, a nie z zapisanego posiłku.
-       *
-       * Zapisany posiłek jest migawką gramatur — tego, co trzeba odmierzyć.
-       * Przyprawy nie mają gramatur, więc nie ma czego zamrażać: „oregano"
-       * z arkusza jest tym samym oregano co tydzień. Gdy przepis zniknie
-       * z katalogu, pozycja po prostu nie wnosi przypraw.
-       */
-      const source: IngredientSource = {
-        ingredients: meal.ingredients,
-        spices: RECIPES_BY_ID.get(meal.recipeId)?.spices ?? [],
-      }
+      const source: IngredientSource = { ingredients: meal.ingredients }
       const existing = byDate.get(meal.date)
       if (existing) existing.push(source)
       else byDate.set(meal.date, [source])
@@ -53,9 +49,7 @@ export const shoppingRepo = {
 
     const previous = await shoppingRepo.forWeek(start)
     const checkedBefore = new Set(
-      [...(previous?.items ?? []), ...(previous?.pantryItems ?? [])]
-        .filter((item) => item.checked)
-        .map((item) => item.name),
+      (previous?.items ?? []).filter((item) => item.checked).map((item) => item.name),
     )
     const restoreChecked = <T extends { name: string; checked: boolean }>(item: T): T => ({
       ...item,
@@ -67,7 +61,6 @@ export const shoppingRepo = {
       id: previous?.id ?? newId(),
       weekStart: start,
       items: draft.items.map(restoreChecked),
-      pantryItems: draft.pantryItems.map(restoreChecked),
       createdAt: previous?.createdAt ?? now,
       updatedAt: now,
       deletedAt: null,
@@ -95,7 +88,6 @@ export const shoppingRepo = {
     await db.shoppingLists.put({
       ...list,
       items: list.items.map(update),
-      pantryItems: list.pantryItems.map(update),
       updatedAt: stamp(),
     })
   },
@@ -107,7 +99,6 @@ export const shoppingRepo = {
     await db.shoppingLists.put({
       ...list,
       items: list.items.map(uncheck),
-      pantryItems: list.pantryItems.map(uncheck),
       updatedAt: stamp(),
     })
   },

@@ -9,7 +9,7 @@
  */
 import { RECIPES_BY_ID } from '@/data/recipes'
 import { macros } from '@/domain/calc/macros'
-import { solveWeek, type DietCatalog } from '@/domain/diet/solver'
+import { BATCH_LUNCH_DAYS, solveWeek, type DietCatalog } from '@/domain/diet/solver'
 import { SWEET_SNACK, plannedMealTargets } from '@/domain/diet/sweetSnack'
 import { DIET_CATALOG } from '@/lib/catalog'
 import { MEAL_SLOT_LABELS } from '@/lib/labels'
@@ -47,8 +47,10 @@ const week = solveWeek({
   catalog,
   seedBase: 'podglad',
   startDate: '2026-08-03',
-  maxPrepMinutes: 45,
-  days: 2,
+  maxPrepMinutes: 90,
+  // Tak samo jak aplikacja przy `prepStyle: 'batch'` — obiad na dwa dni.
+  lunchBatchDays: BATCH_LUNCH_DAYS,
+  days: 4,
 })
 
 for (const { date, day } of week) {

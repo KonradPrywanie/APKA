@@ -352,6 +352,74 @@ describe('solveWeek', () => {
     }
   })
 
+  it('KRYTYCZNE: obiad powtarza się przez dwa kolejne dni — gotowanie na zapas', () => {
+    const batch = solveWeek({
+      ...input(1450, 116),
+      startDate: '2026-08-01',
+      seedBase: 'zapas',
+      lunchBatchDays: 2,
+    })
+
+    const lunchOf = (index: number) =>
+      (batch[index]?.day as DietDay).meals.find((m) => m.slot === 'lunch')
+
+    // Pary: (0,1), (2,3), (4,5); dzień 6 zostaje sam, bo tydzień ma siedem dni.
+    for (const [first, second] of [
+      [0, 1],
+      [2, 3],
+      [4, 5],
+    ]) {
+      const a = lunchOf(first as number)
+      const b = lunchOf(second as number)
+      expect(b?.recipeId, `dni ${first}/${second}`).toBe(a?.recipeId)
+      // Ta sama porcja, nie tylko ten sam przepis — inaczej nie da się ugotować raz.
+      expect(b?.scale, `dni ${first}/${second}`).toBe(a?.scale)
+      expect(b?.ingredients, `dni ${first}/${second}`).toEqual(a?.ingredients)
+    }
+
+    // Kolejne PARY mają różne obiady — powtarza się obiad, nie tydzień.
+    const perPair = [lunchOf(0)?.recipeId, lunchOf(2)?.recipeId, lunchOf(4)?.recipeId]
+    expect(new Set(perPair).size).toBeGreaterThan(1)
+  })
+
+  it('powtarza się OBIAD, nie cały dzień', () => {
+    const batch = solveWeek({
+      ...input(1450, 116),
+      startDate: '2026-08-01',
+      seedBase: 'zapas',
+      lunchBatchDays: 2,
+    })
+    const dayOne = batch[0]?.day as DietDay
+    const dayTwo = batch[1]?.day as DietDay
+
+    const others = (day: DietDay) =>
+      day.meals.filter((m) => m.slot !== 'lunch').map((m) => m.recipeId).join('|')
+    expect(others(dayTwo)).not.toBe(others(dayOne))
+  })
+
+  it('bez gotowania na zapas każdy dzień ma własny obiad', () => {
+    const daily = solveWeek({
+      ...input(1450, 116),
+      startDate: '2026-08-01',
+      seedBase: 'zapas',
+      lunchBatchDays: 1,
+    })
+    const lunches = daily.map((entry) => (entry.day as DietDay).meals[0]?.recipeId)
+    expect(lunches[1]).not.toBe(lunches[0])
+  })
+
+  it('dzień z ustalonym posiłkiem dostaje dokładnie ten posiłek', () => {
+    const base = solveDay(input(1450, 116)) as DietDay
+    const pinned = base.meals[0]
+
+    const pinnedDay = solveDay({
+      ...input(1450, 116, { seed: 'inne-ziarno' }),
+      pinnedMeals: { lunch: pinned },
+    }) as DietDay
+
+    expect(pinnedDay.meals[0]).toEqual(pinned)
+  })
+
   it('KRYTYCZNE: różnorodność tygodnia zależy od tego, jak ciasny jest cel', () => {
     /**
      * To nie jest ograniczenie katalogu — 150 przepisów jest z zapasem. To
