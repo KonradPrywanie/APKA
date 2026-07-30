@@ -128,10 +128,8 @@ export function DietDayPanel({
         <Callout tone="warn" title={`Jadłospis daje ${plannedKcal} z ${targets.kcal} kcal`}>
           Brakuje {shortfall} kcal. Arkusz przepisów jest planem na około 1600 kcal dziennie
           i porcje skalujemy najwyżej o 20%, więc przy wyższym celu baza nie ma czym dobić.
-          Drugi skutek tego samego sufitu: dania zaczynają się powtarzać, bo tylko najcięższe
-          z nich zbliżają się do celu. Możesz dojeść poza planem („Zjadłem coś innego") albo
-          ustawić ręczny cel kaloryczny 1600 kcal w profilu — wtedy jadłospis trafia w cel
-          i odzyskuje różnorodność.
+          Możesz dojeść poza planem („Zjadłem coś innego") albo ustawić ręczny cel kaloryczny
+          1600 kcal w profilu — wtedy jadłospis trafia w cel bez dokładania.
         </Callout>
       )}
 

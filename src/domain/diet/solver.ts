@@ -40,6 +40,20 @@ export interface SolveDayInput {
   /** Przepisy z poprzedniego dnia — miękka kara za powtórzenie, nie zakaz. */
   avoidRecipeIds?: readonly string[]
   /**
+   * Przepisy WYKLUCZONE z wyboru — twardo, przez wyjęcie z listy opcji.
+   *
+   * Miękka kara (`avoidRecipeIds`) nie wystarcza i to nie kwestia jej wagi:
+   * gdy cel jest dla bazy nieosiągalny, koszt jest zdominowany przez klif
+   * kaloryczny (14 × 12), więc kara 0,4 nie ma jak przeważyć nawet kilku
+   * kalorii różnicy. Efekt: solver co dzień wybiera ten sam, najbliższy celowi
+   * zestaw — matematycznie poprawnie i kompletnie bezużytecznie jako jadłospis.
+   *
+   * Gdy wykluczenia opróżniłyby cały slot (wąska baza, ostre wykluczenia,
+   * długa historia), wracamy dla tego slotu do pełnej listy: powtórzony posiłek
+   * jest lepszy niż dzień bez posiłku.
+   */
+  excludeRecipeIds?: readonly string[]
+  /**
    * Posiłki USTALONE z góry — solver ich nie wybiera, tylko układa wokół nich
    * pozostałe slots.
    *
@@ -90,7 +104,17 @@ const W = {
   /** Rozkład kalorii na posiłki to preferencja, nie wymóg. */
   slotSplit: 1.2,
   duplicate: 0.8,
-  avoided: 0.4,
+  /**
+   * Kara za przepis z listy „unikaj" — czyli już zaplanowany gdzie indziej.
+   *
+   * Podniesiona z 0,4 do 2,0. Przy 0,4 kara ginęła w kosztach makro (suma
+   * odchyleń W OBRĘBIE tolerancji dochodzi do ~2,3), więc nie robiła nic:
+   * jadłospis powtarzał ten sam zestaw, bo różnica kilku kalorii przeważała.
+   * Teraz przeważa różnicę wewnątrz tolerancji, ale nadal ustępuje klifowi
+   * poza tolerancją (tam koszt rośnie o kilka jednostek) — dokładnie w tej
+   * kolejności, o którą nam chodzi: najpierw makra, potem różnorodność.
+   */
+  avoided: 2,
   /** Za każdą minutę powyżej budżetu czasowego. */
   prepOverrunPerMinute: 0.02,
   /** Mnożnik kary za wyjście POZA tolerancję — tworzy wyraźny klif. */
@@ -144,11 +168,21 @@ export function solveDay(input: SolveDayInput): DietDay | null {
   const pool = eligibleRecipes(input.catalog.recipes, input.restrictions)
   if (pool.length === 0) return null
 
+  const excluded = new Set(input.excludeRecipeIds ?? [])
+
   // Slot ustalony z góry ma dokładnie jedną opcję — spadek współrzędnych nie ma
   // wtedy czego w nim wybierać, a pozostałe slots układają się wokół niego.
+  // Wykluczenia go nie dotyczą: obiad z gotowania na zapas jest powtórzony
+  // CELOWO i musi być dokładnie tym samym posiłkiem.
   const slotOptions = MEAL_SLOTS.map((slot) => {
     const pinned = input.pinnedMeals?.[slot]
-    return pinned ? [pinned] : buildSlotOptions(slot, pool)
+    if (pinned) return [pinned]
+
+    const all = buildSlotOptions(slot, pool)
+    if (excluded.size === 0) return all
+    const fresh = all.filter((meal) => !excluded.has(meal.recipeId))
+    // Puste po wykluczeniach = wracamy do pełnej listy. Patrz `excludeRecipeIds`.
+    return fresh.length > 0 ? fresh : all
   })
   if (slotOptions.some((options) => options.length === 0)) return null
 
@@ -224,7 +258,7 @@ export interface PlannedDietDay {
 }
 
 export interface SolveWeekInput
-  extends Omit<SolveDayInput, 'seed' | 'avoidRecipeIds' | 'pinnedMeals'> {
+  extends Omit<SolveDayInput, 'seed' | 'avoidRecipeIds' | 'pinnedMeals' | 'excludeRecipeIds'> {
   startDate: IsoDate
   /** Ziarno bazowe; na każdy dzień doklejamy datę. */
   seedBase: string
@@ -234,6 +268,14 @@ export interface SolveWeekInput
    * na dwa dni. Patrz `BATCH_LUNCH_DAYS`.
    */
   lunchBatchDays?: number
+  /**
+   * Przepisy z POPRZEDNICH tygodni — wchodzą jako już zużyte.
+   *
+   * Bez tego drugi tydzień powtarzałby pierwszy: dla solvera każdy tydzień jest
+   * tym samym zadaniem z tym samym optimum. Wywołujący podaje historię, bo
+   * tylko on wie, co już było zaplanowane.
+   */
+  recentRecipeIds?: readonly string[]
 }
 
 /**
@@ -248,21 +290,37 @@ export const BATCH_LUNCH_DAYS = 2
 /**
  * Jadłospis na tydzień.
  *
- * Dwie reguły dnia na dzień:
+ * Trzy reguły dnia na dzień:
  *
- *  1. **Obiad powtarza się przez `lunchBatchDays` kolejnych dni** — dokładnie
+ *  1. **Posiłek raz użyty nie wraca w tym tygodniu** (`excludeRecipeIds`).
+ *     To zasada TWARDA i tak być musi. Solver szuka minimum kosztu, a każdy
+ *     dzień tygodnia jest dla niego tym samym zadaniem: te same cele, ta sama
+ *     baza. Bez wykluczenia dostaje się siedem identycznych dni — poprawne
+ *     minimum i bezużyteczny jadłospis. Miękka kara tego nie ratuje, bo przy
+ *     nieosiągalnym celu kalorycznym różnica kosztu między najlepszym
+ *     a drugim posiłkiem bywa większa niż jakakolwiek sensowna kara.
+ *  2. **Obiad powtarza się przez `lunchBatchDays` kolejnych dni** — dokładnie
  *     ten sam przepis w tej samej porcji, żeby dało się ugotować raz. Drugi
  *     dzień pary dostaje go jako slot USTALONY (`pinnedMeals`), a posiłek po
  *     pracy i kolacja dopasowują się do tego, co zostało z dziennego budżetu.
  *     Dlatego para dni nie jest identyczna — powtarza się obiad, nie dzień.
- *  2. **Poza obiadem każdy dzień unika przepisów z dnia poprzedniego** —
- *     miękko, przez funkcję kosztu, żeby przy wąskiej bazie nie zablokować
- *     rozwiązania.
+ *     Kolejna porcja gotowania dostaje INNY obiad, bo poprzedni jest już zużyty.
+ *  3. **Miękka kara za przepisy z dnia poprzedniego zostaje** — działa wtedy,
+ *     gdy wykluczenia trzeba było odpuścić (wąska baza), więc nadal odpycha
+ *     dwa identyczne dni z rzędu.
+ *
+ * Cena tej zmiany: kolejne dni dostają coraz mniejszy wybór, więc trafiają
+ * w makra gorzej niż dzień pierwszy. To świadomy wybór — jadłospis, w którym
+ * codziennie jest to samo, i tak nie zostanie zjedzony.
  */
 export function solveWeek(input: SolveWeekInput): PlannedDietDay[] {
   const dayCount = input.days ?? 7
   const batch = Math.max(1, Math.floor(input.lunchBatchDays ?? 1))
   const out: PlannedDietDay[] = []
+  // Identyfikatory przepisów są unikalne w obrębie slotu, więc jeden zbiór
+  // wystarcza dla wszystkich trzech posiłków.
+  const used = new Set<string>()
+  const carried = new Set<string>(input.recentRecipeIds ?? [])
   let previous: string[] = []
   let batchLunch: ScaledMeal | null = null
 
@@ -270,23 +328,80 @@ export function solveWeek(input: SolveWeekInput): PlannedDietDay[] {
     const date = addDays(input.startDate, i)
     // Pierwszy dzień każdej porcji gotowania wybiera obiad; kolejne go dziedziczą.
     const startsBatch = i % batch === 0
-    const pinnedLunch = startsBatch ? null : batchLunch
+    const pinnedLunch: ScaledMeal | null = startsBatch ? null : batchLunch
 
-    const day = solveDay({
-      ...input,
-      seed: `${input.seedBase}|${date}`,
-      avoidRecipeIds: previous,
-      ...(pinnedLunch ? { pinnedMeals: { lunch: pinnedLunch } } : {}),
-    })
+    // Typ zwracany WPROST: bez niego wnioskowanie chodzi w kółko
+    // (`attempt` → `day` → `batchLunch` → `pinnedLunch` → `attempt`).
+    const attempt = (exclude: readonly string[], avoid: readonly string[]): DietDay | null =>
+      solveDay({
+        ...input,
+        seed: `${input.seedBase}|${date}`,
+        avoidRecipeIds: avoid,
+        excludeRecipeIds: exclude,
+        ...(pinnedLunch ? { pinnedMeals: { lunch: pinnedLunch } } : {}),
+      })
+
+    /**
+     * Próby od najbardziej do najmniej ambitnej. Bierzemy PIERWSZĄ, która
+     * trafia w tolerancję:
+     *
+     *  1. nic się nie powtarza (zakaz na wszystko, co już zaplanowane),
+     *  2. wolno wrócić do przepisu z poprzednich tygodni — ale kosztuje,
+     *  3. wolno powtórzyć przepis z tego tygodnia — też kosztuje,
+     *  4. przepis z poprzednich tygodni bez kary, z tego tygodnia nadal z karą,
+     *  5. makra ponad wszystko: zostaje tylko kara za dzień poprzedni.
+     *
+     * Stopień 4 jest tam, gdzie jest, celowo: danie z poprzedniego tygodnia
+     * (osiem dni wstecz) jest mniej męczące niż to samo danie dwa razy w tym
+     * tygodniu. Bez niego kolacja — najwęższy slot, bo dostaje resztę budżetu
+     * po obiedzie i posiłku po pracy — wracała w drugim tygodniu trzy razy.
+     *
+     * Kolejność jest decyzją, nie szczegółem: kryterium bramki projektu są makra
+     * (±5% kalorii, ±10% składników), więc dzień poza tolerancją jest błędem,
+     * a powtórzony przepis najwyżej nudą. Wersja bez tych stopni dawała dzień
+     * piąty poza makrami tylko po to, żeby nic się nie powtórzyło.
+     *
+     * W próbach 2 i 3 powtórki są DOZWOLONE, ale kosztowne (`W.avoided`), więc
+     * solver bierze tyle powtórzeń, ile trzeba, a nie tyle, ile może — i wraca
+     * do dania, które faktycznie ratuje makra, nie do całego starego dnia.
+     * Próba 4 istnieje, bo sama kara potrafi zasłonić rozwiązanie: jeśli koszt
+     * powtórek przewyższy zysk z wejścia w tolerancję, solver wybierze świeży
+     * dzień poza makrami. Wtedy odpuszczamy karę.
+     *
+     * Gdy tolerancji nie osiąga żadna próba (cel nieosiągalny dla bazy —
+     * `belowTargetDays` w `dietRepo`), zostaje pierwsza: skoro makr i tak nie
+     * trafimy, nie ma po co oddawać różnorodności.
+     */
+    const history = [...used, ...carried]
+    const stages: { exclude: readonly string[]; avoid: readonly string[] }[] = [
+      { exclude: history, avoid: previous },
+      // Stopnie z `carried` mają sens tylko wtedy, gdy jest co oddać.
+      ...(carried.size > 0 ? [{ exclude: [...used], avoid: history }] : []),
+      { exclude: [], avoid: history },
+      ...(carried.size > 0 ? [{ exclude: [], avoid: [...used, ...previous] }] : []),
+      { exclude: [], avoid: previous },
+    ]
+
+    let day: DietDay | null = null
+    for (const stage of stages) {
+      const candidate = attempt(stage.exclude, stage.avoid)
+      // Pierwsza (najbardziej różnorodna) próba jest też wynikiem awaryjnym.
+      if (!day) day = candidate
+      if (candidate?.withinTolerance) {
+        day = candidate
+        break
+      }
+    }
 
     out.push({ date, day })
     if (startsBatch) batchLunch = day?.meals.find((meal) => meal.slot === 'lunch') ?? null
+    if (day) for (const meal of day.meals) used.add(meal.recipeId)
     /**
      * Do listy „unikaj" nie wchodzi obiad z pary.
      *
-     * Inaczej drugi dzień dostawałby karę za to, o co właśnie prosiliśmy —
-     * a przy trzeciej i czwartej porcji gotowania kara odpychałaby solver
-     * od dopiero ugotowanego dania.
+     * Inaczej drugi dzień pary dostawałby karę za to, o co właśnie prosiliśmy.
+     * Wykluczeń to nie dotyczy — tam obiad z pary WCHODZI, bo kolejna porcja
+     * gotowania ma być z innego przepisu.
      */
     previous = day ? day.meals.filter((m) => m.slot !== 'lunch').map((m) => m.recipeId) : []
   }

@@ -352,6 +352,102 @@ describe('solveWeek', () => {
     }
   })
 
+  /**
+   * REGRESJA: to samo danie wracało cały tydzień.
+   *
+   * Poprzednia wersja tego testu porównywała tylko dni SĄSIEDNIE, więc
+   * przepuszczała układ A-B-A-B-A-B-A — a dokładnie taki wychodził: solver co
+   * dzień rozwiązuje to samo zadanie i bez twardych wykluczeń wybiera to samo
+   * minimum. Miękka kara (wtedy 0,4 w koszcie) nie miała szans przy koszcie
+   * makro rzędu kilkudziesięciu jednostek. Przy 2207 kcal cały tydzień stał na
+   * jednym obiedzie.
+   *
+   * Dlatego mierzymy CAŁY tydzień, per slot. Progu nie stawiamy na siedmiu
+   * z siedmiu świadomie: przy celu blisko sufitu bazy (trzy posiłki to
+   * 1080–1225 kcal, skalowanie najwyżej ×1,2) w slocie zostaje kilka przepisów,
+   * które w makra trafiają, a wtedy tolerancja wygrywa z różnorodnością — patrz
+   * kolejny test. Pięć z siedmiu to granica, poniżej której jadłospis znów
+   * zaczyna stać na jednym daniu.
+   */
+  it('KRYTYCZNE: jadłospis nie stoi na jednym daniu przez cały tydzień', () => {
+    for (const slot of MEAL_SLOTS) {
+      const ids = week.map(
+        (entry) => (entry.day as DietDay).meals.find((m) => m.slot === slot)?.recipeId,
+      )
+      expect(new Set(ids).size, `${slot}: ${ids.join(', ')}`).toBeGreaterThanOrEqual(5)
+    }
+  })
+
+  it('KRYTYCZNE: żaden posiłek nie wraca dzień po dniu', () => {
+    // Bez gotowania na zapas (`lunchBatchDays: 1`) powtórka z dnia na dzień jest
+    // najbardziej widoczna i najbardziej męcząca — to samo na obiad dwa dni
+    // z rzędu poznaje się bez patrzenia w plan.
+    for (let i = 1; i < week.length; i++) {
+      for (const slot of MEAL_SLOTS) {
+        const mealOf = (index: number) =>
+          (week[index]?.day as DietDay).meals.find((m) => m.slot === slot)?.recipeId
+        expect(mealOf(i), `${slot}, dzień ${i}`).not.toBe(mealOf(i - 1))
+      }
+    }
+  })
+
+  it('KRYTYCZNE: drugi tydzień nie jest kopią pierwszego', () => {
+    // Bez historii poprzedniego tygodnia solver dostaje identyczne zadanie
+    // i zwraca identyczny wynik — plan na dwa tygodnie byłby tym samym
+    // tygodniem dwa razy, dzień w dzień.
+    const first = week.flatMap((entry) => (entry.day as DietDay).meals.map((m) => m.recipeId))
+    const second = solveWeek({
+      ...input(1450, 116),
+      startDate: '2026-08-08',
+      seedBase: 'tydzien-1',
+      recentRecipeIds: first,
+    })
+
+    const secondIds = second.flatMap((entry) => (entry.day as DietDay).meals.map((m) => m.recipeId))
+    const fresh = secondIds.filter((id) => !first.includes(id))
+    // Połowa drugiego tygodnia to dania, których w pierwszym nie było. Reszta
+    // wraca tylko tam, gdzie ratuje makra — nigdy jako cały tydzień.
+    expect(fresh.length, `świeżych: ${fresh.length}/21`).toBeGreaterThanOrEqual(10)
+  })
+
+  it('różnorodność ustępuje tolerancji, nie odwrotnie', () => {
+    /**
+     * Historia „zużyj wszystko" — wykluczamy najlepiej dopasowane przepisy
+     * pierwszego tygodnia. Dzień, który po wykluczeniach wypadałby poza makra,
+     * ma wrócić do przepisu z historii, bo bramką projektu są makra.
+     */
+    const first = week.flatMap((entry) => (entry.day as DietDay).meals.map((m) => m.recipeId))
+    const second = solveWeek({
+      ...input(1450, 116),
+      startDate: '2026-08-08',
+      seedBase: 'tydzien-2',
+      recentRecipeIds: first,
+    })
+
+    for (const entry of second) {
+      expect((entry.day as DietDay).withinTolerance, entry.date).toBe(true)
+    }
+  })
+
+  it('wykluczenia odpuszczają, gdy zabrałyby cały slot', () => {
+    // Wąska baza: jeden przepis na slot. Wykluczenie go zostawiłoby dzień bez
+    // posiłku — a powtórzony obiad jest lepszy niż brak obiadu.
+    const oneEach = MEAL_SLOTS.map(
+      (slot) => RECIPES.find((recipe) => recipe.slot === slot) as Recipe,
+    )
+    const narrow = solveWeek({
+      ...input(1450, 116, { catalog: { recipes: oneEach } }),
+      startDate: '2026-08-01',
+      seedBase: 'waska-baza',
+    })
+
+    expect(narrow).toHaveLength(7)
+    for (const entry of narrow) {
+      expect(entry.day, entry.date).not.toBeNull()
+      expect((entry.day as DietDay).meals).toHaveLength(3)
+    }
+  })
+
   it('KRYTYCZNE: obiad powtarza się przez dwa kolejne dni — gotowanie na zapas', () => {
     const batch = solveWeek({
       ...input(1450, 116),
@@ -377,9 +473,11 @@ describe('solveWeek', () => {
       expect(b?.ingredients, `dni ${first}/${second}`).toEqual(a?.ingredients)
     }
 
-    // Kolejne PARY mają różne obiady — powtarza się obiad, nie tydzień.
-    const perPair = [lunchOf(0)?.recipeId, lunchOf(2)?.recipeId, lunchOf(4)?.recipeId]
-    expect(new Set(perPair).size).toBeGreaterThan(1)
+    // Kolejne PARY mają RÓŻNE obiady — powtarza się obiad, nie tydzień.
+    // Wcześniej wystarczyło „więcej niż jeden różny": przy czterech porcjach
+    // gotowania to przechodziło nawet wtedy, gdy trzy z nich były tym samym daniem.
+    const perBatch = [0, 2, 4, 6].map((index) => lunchOf(index)?.recipeId)
+    expect(new Set(perBatch).size, perBatch.join(', ')).toBe(4)
   })
 
   it('powtarza się OBIAD, nie cały dzień', () => {
@@ -405,7 +503,8 @@ describe('solveWeek', () => {
       lunchBatchDays: 1,
     })
     const lunches = daily.map((entry) => (entry.day as DietDay).meals[0]?.recipeId)
-    expect(lunches[1]).not.toBe(lunches[0])
+    // Siedem dni, siedem różnych obiadów — nie tylko „dzień drugi inny niż pierwszy".
+    expect(new Set(lunches).size, lunches.join(', ')).toBe(7)
   })
 
   it('dzień z ustalonym posiłkiem dostaje dokładnie ten posiłek', () => {

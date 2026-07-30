@@ -10,7 +10,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest'
 import { configure } from '@testing-library/dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { Profile, StrengthPayload } from '@/domain/types'
 import { macros } from '@/domain/calc/macros'
@@ -1019,6 +1019,32 @@ describe('ekran sesji treningowej', () => {
       expect(after.exercises[0]?.exerciseId).toBe(alternative.id)
       expect(after.exercises[0]?.sets).toHaveLength(alternative.sets)
     })
+
+    /**
+     * REGRESJA: po podmianie brakowało wierszy serii.
+     *
+     * Prefill szkicu wisiał na `session.id`, a podmiana zmienia PLAN tej samej
+     * sesji — efekt się nie uruchamiał. Nowe ćwiczenie dostawało nagłówek
+     * tabeli i zero wierszy, więc nie było gdzie wpisać wykonania, a szkic
+     * nadal trzymał serie ćwiczenia ZASTĄPIONEGO i to one poszłyby do logu.
+     */
+    const title = await waitFor(() => {
+      const heading = screen.getByRole('heading', { name: alternative.name })
+      const card = heading.closest('.rounded-2xl')
+      if (!card) throw new Error('nie znaleziono karty ćwiczenia')
+      return card as HTMLElement
+    })
+
+    const inputs = within(title).getAllByRole('spinbutton') as HTMLInputElement[]
+    // Trzy pola na serię: powtórzenia, ciężar, RPE.
+    expect(inputs).toHaveLength(alternative.sets * 3)
+    // Powtórzenia i ciężar z ARKUSZA, dla tego wariantu — nie po ćwiczeniu,
+    // które zastąpił, i nie puste.
+    expect(inputs[0]?.value).toBe(String(alternative.reps))
+    if (alternative.startWeightKg !== null) {
+      expect(inputs[1]?.value).toBe(String(alternative.startWeightKg))
+    }
+    expect(inputs[2]?.value).toBe('')
   })
 
   it('pokazuje plan biegu i pola wykonania dla sesji cardio', async () => {

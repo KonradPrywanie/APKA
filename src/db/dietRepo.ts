@@ -9,7 +9,7 @@ import {
 } from '@/domain/diet/solver'
 import { plannedMealTargets } from '@/domain/diet/sweetSnack'
 import type { ScaledMeal } from '@/domain/diet/scaling'
-import { diffDays, startOfWeek } from '@/domain/dates'
+import { addDays, diffDays, startOfWeek } from '@/domain/dates'
 import { DIET_CATALOG } from '@/lib/catalog'
 import { alive, db, newId, stamp } from './db'
 
@@ -114,12 +114,16 @@ export const dietRepo = {
     targets: Macros,
   ): Promise<GenerateWeekResult> {
     const start = startOfWeek(weekStart)
+    // Jadłospis poprzedniego tygodnia wchodzi jako historia, żeby drugi tydzień
+    // nie był kopią pierwszego — dla solvera to identyczne zadanie.
+    const previousWeek = await dietRepo.mealsForWeek(addDays(start, -7))
     const week = solveWeek({
       ...solverInput(profile, targets, ''),
       seedBase: `${profile.id}|${start}`,
       startDate: start,
       days: 7,
       lunchBatchDays: profile.cooking.prepStyle === 'batch' ? BATCH_LUNCH_DAYS : 1,
+      recentRecipeIds: previousWeek.map((meal) => meal.recipeId),
     })
 
     const now = stamp()
@@ -147,13 +151,23 @@ export const dietRepo = {
     return { weekStart: start, saved: meals.length, failedDates, belowTargetDays }
   },
 
-  /** Regeneracja jednego dnia — np. po zmianie celu kalorycznego. */
+  /**
+   * Regeneracja jednego dnia — np. po zmianie celu kalorycznego.
+   *
+   * Posiłki z pozostałych dni tygodnia wchodzą jako wykluczenia. Inaczej
+   * przeliczenie dnia wstawiałoby najlepszy zestaw z bazy — czyli ten sam,
+   * który już stoi w dniu obok.
+   */
   async regenerateDay(
     profile: Profile,
     date: IsoDate,
     targets: Macros,
   ): Promise<PlannedMeal[]> {
-    const day = solveDay(solverInput(profile, targets, `${profile.id}|${date}|regen`))
+    const week = await dietRepo.mealsForWeek(date)
+    const day = solveDay({
+      ...solverInput(profile, targets, `${profile.id}|${date}|regen`),
+      excludeRecipeIds: week.filter((m) => m.date !== date).map((m) => m.recipeId),
+    })
     if (!day) return []
 
     const now = stamp()

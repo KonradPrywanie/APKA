@@ -10,7 +10,7 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **558/558 testów** w 14 plikach |
+| `npm test` | ✅ **563/563 testów** w 14 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
 | `npm run build` | ✅ 631 kB JS (188 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
@@ -18,8 +18,56 @@
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
 | **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 277 · `db/` 147 · `lib/` 50 · renderowanie UI 56.
+Rozkład testów: `domain/` 281 · `db/` 147 · `lib/` 50 · renderowanie UI 56.
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Poprawki 2026-07-30 (sesja dwunasta) — dwa zgłoszone błędy
+
+- [x] **Jadłospis stał na jednym daniu** („teraz obiad za każdym razem jest taki
+      sam"). W bazie użytkowniczki było jeszcze gorzej, niż mówiło zgłoszenie:
+      czternaście dni to były DWA dni na przemian (l004/l017, a070/a099,
+      d104/d125), a drugi tydzień był kopią pierwszego co do przepisu.
+      Przyczyna nie miała nic wspólnego z gotowaniem na zapas — przy
+      `lunchBatchDays: 1` wychodziło to samo. Solver co dzień rozwiązuje TO SAMO
+      zadanie: te same cele, ta sama baza, więc znajduje to samo minimum.
+      Jedynym mechanizmem różnorodności była miękka kara 0,4 w funkcji kosztu,
+      a koszt makro to kilkadziesiąt jednostek — kara nie miała jak niczego
+      przeważyć. Test tego nie łapał, bo porównywał tylko dni SĄSIEDNIE, a układ
+      A-B-A-B takie porównanie przechodzi.
+      Naprawa: twarde wykluczenia (`excludeRecipeIds`) + historia poprzedniego
+      tygodnia (`recentRecipeIds`, podawana przez `dietRepo`) + drabinka pięciu
+      prób na dzień, od „nic się nie powtarza" do „makra ponad wszystko".
+      Bierzemy PIERWSZĄ próbę w tolerancji, bo bramką projektu są makra, nie
+      różnorodność; gdy tolerancji nie osiąga żadna (cel powyżej sufitu bazy),
+      zostaje próba najbardziej różnorodna. Kara `avoided` podniesiona z 0,4 do
+      2,0 — teraz przeważa różnice W OBRĘBIE tolerancji, więc na niższych
+      stopniach drabinki solver bierze tyle powtórzeń, ile trzeba, a nie tyle,
+      ile może.
+      Efekt na danych użytkowniczki (cel 1754 kcal, czyli ponad sufitem bazy):
+      **7 różnych posiłków po pracy i 7 różnych kolacji w tygodniu, obiady
+      4 różne w parach gotowania** — było 2 różne dni na 14.
+      Cena: przy celu blisko sufitu bazy wybór w slocie się zawęża, więc
+      trzymanie makr wymaga powtórek — i wtedy wygrywają makra.
+- [x] **Po podmianie ćwiczenia nie było gdzie wpisać serii.** Prefill szkicu
+      wisiał na `session.id`, a podmiana na wariant zmienia PLAN tej samej sesji
+      — efekt się nie uruchamiał. Nowe ćwiczenie dostawało nagłówek tabeli
+      i zero wierszy. Drugi, cichszy skutek tego samego błędu: szkic nadal
+      trzymał serie ćwiczenia ZASTĄPIONEGO i to one poszłyby do logu, czyli
+      progresja policzyłaby ciężar dla ruchu, którego nie było.
+      Efekt zależy teraz od listy ćwiczeń, a nie od `id` sesji, i przenosi
+      wpisane wartości dla ćwiczeń, które w sesji zostały — podmiana jednej
+      pozycji nie ma prawa wyczyścić trzech serii wpisanych obok.
+      Sprawdzone w przeglądarce dokładnie na przypadku ze zgłoszenia: Reverse
+      Flyes dostaje `12 powt. / 2 kg` z arkusza od razu, bez odświeżania.
+- [x] Komunikat o sufcie bazy przestał obiecywać, że wyższy cel „odbiera
+      różnorodność" — po naprawie to już nie jest prawda. Zostało to, co jest:
+      brakujące kalorie i dwa wyjścia.
+
+**Oba testy regresyjne sprawdzone na starym kodzie** (przywrócenie poprawki →
+test pada): dieta pokazuje `l017, l034, l017, l034…` i „świeżych: 0/21",
+trening — „Unable to find an accessible element with the role spinbutton".
 
 ---
 
@@ -841,6 +889,10 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Brak materiału → „Szukaj wideo", nie podstawienie podobnego | wznosy bokiem to nie Y-Raise, a przy tym ćwiczeniu liczy się kąt ramion |
 | 2026-07-30 | Przypomnienia przez plik `.ics`, nie przez powiadomienia PWA | bez serwera aplikacja nie obudzi się w sobotę o 9:00; kalendarz telefonu robi to niezawodnie |
 | 2026-07-30 | Jedno wydarzenie z `RRULE` zamiast 12 wpisów | jedna pozycja do skasowania w kalendarzu zamiast dwunastu |
+| 2026-07-30 | Różnorodność diety przez TWARDE wykluczenia, nie karę w koszcie | kara ginęła w koszcie makro: 14 dni jadłospisu to były 2 dni na przemian |
+| 2026-07-30 | Drabinka pięciu prób na dzień, pierwsza w tolerancji wygrywa | bramką projektu są makra; powtórzony przepis to nuda, dzień poza makrami to błąd |
+| 2026-07-30 | Kara `avoided` 0,4 → 2,0 | musi przeważać różnice wewnątrz tolerancji, inaczej nie robi nic |
+| 2026-07-30 | Prefill serii zależy od LISTY ĆWICZEŃ, nie od `id` sesji | podmiana wariantu zmienia plan tej samej sesji: brak wierszy i log dla ćwiczenia, którego nie było |
 | 2026-07-30 | Czas zmiennoprzecinkowy w `.ics`, bez strefy | „sobota 9:00" ma znaczyć dziewiątą lokalnie także po zmianie czasu i po wyjeździe |
 
 ## Znane długi techniczne

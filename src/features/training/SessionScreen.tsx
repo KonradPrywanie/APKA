@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { PlannedSession, SessionStatus, SetLog } from '@/domain/types'
@@ -310,19 +310,45 @@ function StrengthForm({ session }: { session: PlannedSession }) {
   const [draft, setDraft] = useState<StrengthDraft>({})
   const [busy, setBusy] = useState(false)
 
-  // Prefill z planu: powtórzenia i ciężar takie, jak zaplanowane.
+  /**
+   * Prefill z planu: powtórzenia i ciężar takie, jak zaplanowane.
+   *
+   * Zależność od LISTY ĆWICZEŃ, nie tylko od `session.id`, jest tu istotna.
+   * Podmiana ćwiczenia na wariant zmienia plan tej samej sesji, więc przy
+   * zależności od samego `id` efekt się nie uruchamiał: nowe ćwiczenie nie
+   * dostawało wierszy serii (tabela zostawała pusta), a wpisy zapisane
+   * w szkicu dla ćwiczenia ZASTĄPIONEGO nadal poszłyby do logu — czyli
+   * progresja policzyłaby ciężar dla ruchu, którego nie było.
+   *
+   * Wpisane wartości dla ćwiczeń, które w sesji zostały, przenosimy: podmiana
+   * jednej pozycji nie ma prawa wyczyścić trzech zapisanych serii obok.
+   */
+  const exerciseKey = payload?.exercises.map((e) => e.exerciseId).join('|') ?? ''
+  const seededSessionId = useRef<string | null>(null)
+
   useEffect(() => {
     if (!payload) return
-    const initial: StrengthDraft = {}
-    for (const exercise of payload.exercises) {
-      initial[exercise.exerciseId] = exercise.sets.map((set) => ({
-        reps: set.reps,
-        weightKg: set.weightKg,
-        rpe: null,
-      }))
-    }
-    setDraft(initial)
-  }, [session.id])
+    // Inna sesja = czysty szkic. Trening A wraca co tydzień z tymi samymi
+    // identyfikatorami ćwiczeń, więc bez tego wpisy przeciekłyby między sesjami.
+    const freshSession = seededSessionId.current !== session.id
+    seededSessionId.current = session.id
+
+    setDraft((current) => {
+      const next: StrengthDraft = {}
+      for (const exercise of payload.exercises) {
+        const kept = freshSession ? undefined : current[exercise.exerciseId]
+        next[exercise.exerciseId] =
+          kept ??
+          exercise.sets.map((set) => ({
+            reps: set.reps,
+            weightKg: set.weightKg,
+            rpe: null,
+          }))
+      }
+      // Ćwiczenia wyjętego z planu w szkicu nie zostawiamy — patrz wyżej.
+      return next
+    })
+  }, [session.id, exerciseKey])
 
   if (!payload) return null
 
