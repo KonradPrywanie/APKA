@@ -12,6 +12,7 @@ export function MealCard({
   onLog,
   onUnlog,
   onSubstitute,
+  onRemove,
 }: {
   meal: PlannedMeal
   log: MealLog | undefined
@@ -21,6 +22,8 @@ export function MealCard({
   onLog: () => void | Promise<unknown>
   onUnlog: () => void | Promise<unknown>
   onSubstitute: () => void
+  /** Usunięcie posiłku z planu. Bez tego propa przycisku nie ma. */
+  onRemove?: () => void | Promise<unknown>
 }) {
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -78,6 +81,24 @@ export function MealCard({
         >
           Zamień
         </button>
+        {/**
+         * „Usuń" pojawia się tylko przy posiłku NIEZJEDZONYM.
+         *
+         * Log jest nienaruszalny i wlicza się do bilansu dnia, więc skasowanie
+         * planu pod zapisanym wpisem zostawiłoby kalorie bez pozycji, przy
+         * której je widać. Kolejność jest naturalna: najpierw „Cofnij", potem
+         * „Usuń" — i tak samo pilnuje tego `dietRepo.removeMeal`.
+         */}
+        {onRemove && !eaten && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => run(onRemove)}
+            className="min-h-11 text-[var(--color-danger)] disabled:opacity-50"
+          >
+            Usuń
+          </button>
+        )}
       </div>
 
       {expanded && (

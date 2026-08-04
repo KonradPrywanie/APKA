@@ -10,7 +10,7 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **575/575 testów** w 14 plikach |
+| `npm test` | ✅ **581/581 testów** w 14 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
 | `npm run build` | ✅ 631 kB JS (188 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
@@ -18,8 +18,55 @@
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
 | **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 291 · `db/` 148 · `lib/` 50 · renderowanie UI 56.
+Rozkład testów: `domain/` 291 · `db/` 152 · `lib/` 50 · renderowanie UI 58.
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Zmiany 2026-07-30 (sesja czternasta) — usuwanie posiłku i wpis własny
+
+- [x] **„Usuń" w każdej karcie posiłku** (`dietRepo.removeMeal`) — miękko, jak
+      wszystkie dane użytkownika. Przycisk NIE pojawia się przy posiłku
+      zjedzonym: log jest nienaruszalny i wlicza się do bilansu dnia, więc po
+      skasowaniu planu kalorie nadal by się liczyły, tylko nie byłoby ich przy
+      czym pokazać. Kolejność jest naturalna — najpierw „Cofnij", potem „Usuń" —
+      i pilnuje jej też repozytorium, nie tylko interfejs.
+- [x] **Lista zakupów aktualizuje się sama** (`shoppingRepo.rebuildIfExists`).
+      Lista jest materializowana, bo odhaczenia muszą przeżyć zamknięcie
+      aplikacji, więc ktoś musi ją przebudować — inaczej idziesz do sklepu po
+      składniki dania, którego trzy dni temu nie ma już w planie. Przebudowa
+      zachowuje odhaczone pozycje. „Tylko gdy istnieje" jest ważne: budowanie
+      listy przy okazji edycji dnia tworzyłoby ją komuś, kto nigdy o nią nie
+      poprosił. Tą samą drogą idzie teraz podmiana na zamiennik.
+- [x] **Pusty slot ma kartę, nie dziurę** (`EmptySlotCard`) — z dwiema drogami:
+      „Wpisz" (własny posiłek: nazwa, kalorie obowiązkowo, makra opcjonalnie)
+      i „Wstaw z bazy przepisów" (ten sam arkusz zamienników, tylko wstawia
+      zamiast podmieniać — `dietRepo.addMeal`). Bez tej drugiej usunięcie byłoby
+      nieodwracalne inaczej niż przez wygenerowanie całego tygodnia od nowa, co
+      zmieniłoby też pozostałe dni.
+- [x] Wpisy własne przypisane do slotu pokazujemy **w tym slocie**, nie w „Poza
+      planem" — wpis po usunięciu obiadu jest obiadem. W „Poza planem" zostaje
+      to, co jest naprawdę poza planem (wpis do slotu, który mimo wszystko ma
+      zaplanowany posiłek). Karta mówi wprost, że taki posiłek nie wchodzi na
+      listę zakupów: aplikacja nie zna jego składników.
+- [x] Karta „ułóż jadłospis" pojawia się już tylko wtedy, gdy tygodnia NIE MA.
+      Dzień może być pusty także dlatego, że wszystko z niego usunięto — wtedy
+      propozycja generowania tygodnia była odpowiedzią na pytanie, którego nikt
+      nie zadał.
+- [x] **Naprawiony losowy test** `resyncFromDate` („przelicza dni bez
+      zalogowanych posiłków"). Sprawdzał, że zestaw przepisów zmienia się po
+      zejściu z 2207 na 1800 kcal — a oba cele są powyżej sufitu bazy, więc ten
+      sam dzień był poprawnym wynikiem; padał raz na kilka uruchomień, bo ziarno
+      solvera zawiera losowy `profile.id`. Teraz sprawdza to, co jest
+      gwarantowane: nowe wpisy zamiast starych i niższa suma kalorii przy
+      wyraźnie niższym celu (1300 kcal).
+
+Sprawdzone w przeglądarce, na świeżym profilu: usunięcie kolacji zdjęło z listy
+zakupów szynkę (używaną tylko tam) i obniżyło mozzarellę z 65 na 35 g — **58 → 57
+pozycji, 7740 → 7600 g, bez klikania „Przebuduj"**. Wpis własny („Kanapki
+z awokado", 480 kcal) trafił do karty kolacji i do bilansu dnia. Wstawienie zupy
+gulaszowej z bazy odbudowało listę do 8265 g, a wpis własny przeszedł do „Poza
+planem" — nic nie zniknęło po cichu.
 
 ---
 
@@ -943,6 +990,10 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Brak materiału → „Szukaj wideo", nie podstawienie podobnego | wznosy bokiem to nie Y-Raise, a przy tym ćwiczeniu liczy się kąt ramion |
 | 2026-07-30 | Przypomnienia przez plik `.ics`, nie przez powiadomienia PWA | bez serwera aplikacja nie obudzi się w sobotę o 9:00; kalendarz telefonu robi to niezawodnie |
 | 2026-07-30 | Jedno wydarzenie z `RRULE` zamiast 12 wpisów | jedna pozycja do skasowania w kalendarzu zamiast dwunastu |
+| 2026-07-30 | „Usuń" tylko przy posiłku niezjedzonym | log jest nienaruszalny: skasowany plan zostawiłby kalorie bez pozycji, przy której je widać |
+| 2026-07-30 | Lista zakupów przebudowuje się sama, ale tylko gdy istnieje | ma odpowiadać jadłospisowi bez proszenia; tworzenie jej przy okazji edycji byłoby zrobieniem czegoś, o co nikt nie prosił |
+| 2026-07-30 | Pusty slot dostaje kartę z „Wstaw z bazy" | bez drogi powrotnej usunięcie posiłku byłoby nieodwracalne inaczej niż przez regenerację całego tygodnia |
+| 2026-07-30 | Wpis własny stoi w swoim slocie, nie w „Poza planem" | wpis po usunięciu obiadu jest obiadem i jego miejsce jest w miejscu obiadu |
 | 2026-07-30 | Ujednolicanie nazw składników TABELĄ, nie regułą morfologiczną | „ryż ugotowany" waży trzy razy tyle co suchy, „łosoś wędzony" to inna półka — reguła scalałaby to po cichu |
 | 2026-07-30 | Test porównuje tabelę synonimów z arkuszem | wariant z literówką nie rzuca wyjątku, tylko nic nie scala; złapał martwy wpis od razu |
 | 2026-07-30 | Czosnek bez gramatury wypada, inne „do smaku" zostają | „Czosnek — do smaku" nie mówi nic nowego; pęczek kopru już tak |

@@ -505,17 +505,31 @@ describe('resyncPlan', () => {
 
 describe('dietRepo.resyncFromDate', () => {
   it('przelicza dni bez zalogowanych posiłków', async () => {
+    /**
+     * Test był LOSOWY: sprawdzał, że zestaw przepisów się zmienił po zejściu
+     * z 2207 na 1800 kcal. Oba cele są powyżej sufitu bazy (trzy posiłki dają
+     * najwyżej ~1470 kcal), więc w obu wypadkach optimum jest to samo — ten sam
+     * dzień był poprawnym wynikiem. Padał raz na kilka uruchomień, bo ziarno
+     * solvera zawiera losowy `profile.id`.
+     *
+     * Sprawdzamy więc to, co jest gwarantowane: dzień został PRZELICZONY (nowe
+     * wpisy zamiast starych) i odpowiada nowemu, wyraźnie niższemu celowi.
+     */
     const profile = await seedProfile()
     await dietRepo.generateWeek(profile, START, TARGETS)
-    const before = (await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')
+    const before = await dietRepo.mealsOnDate(START)
+    const beforeIds = before.map((m) => m.id).sort().join('|')
+    const beforeKcal = before.reduce((sum, m) => sum + m.computed.kcal, 0)
 
-    const changed = await profileRepo.patch({ kcalOverride: 1800 })
-    const leanerTargets = macros({ kcal: 1800, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
+    const changed = await profileRepo.patch({ kcalOverride: 1300 })
+    const leanerTargets = macros({ kcal: 1300, goal: 'cut', weightKg: 80, heightCm: 180 }).macros
     const result = await dietRepo.resyncFromDate(changed as Profile, START, leanerTargets)
 
-    expect(result.updatedDays.length).toBeGreaterThan(0)
-    const after = (await dietRepo.mealsOnDate(START)).map((m) => m.recipeId).join('|')
-    expect(after).not.toBe(before)
+    expect(result.updatedDays).toContain(START)
+    const after = await dietRepo.mealsOnDate(START)
+    expect(after).toHaveLength(3)
+    expect(after.map((m) => m.id).sort().join('|')).not.toBe(beforeIds)
+    expect(after.reduce((sum, m) => sum + m.computed.kcal, 0)).toBeLessThan(beforeKcal)
   })
 
   it('KRYTYCZNE: pomija dni, na których cokolwiek zalogowano', async () => {
@@ -1280,6 +1294,96 @@ describe('dietRepo', () => {
       const key = `${normalize(item.name)}|${item.unit}`
       expect(item.amount, item.name).toBeCloseTo(expected.get(key) as number, 1)
     }
+  })
+
+  it('KRYTYCZNE: usunięcie posiłku zdejmuje jego składniki z listy zakupów', async () => {
+    /**
+     * Bez tego idziesz do sklepu po składniki dania, którego nie ma już w planie.
+     * Lista jest materializowana (odhaczenia muszą przeżyć zamknięcie aplikacji),
+     * więc musi ją przebudować ktoś, kto wie o zmianie — `rebuildIfExists`.
+     */
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const before = await shoppingRepo.build(START)
+
+    const meal = (await dietRepo.mealsOnDate(START)).find((m) => m.slot === 'dinner')!
+    const own = meal.ingredients.map((i) => i.name)
+    expect(own.length).toBeGreaterThan(0)
+
+    expect(await dietRepo.removeMeal(meal.id)).toBe(true)
+    const after = await shoppingRepo.rebuildIfExists(START)
+
+    // Ta sama lista, mniejsze ilości.
+    expect(after?.id).toBe(before.id)
+    expect(await dietRepo.mealsOnDate(START)).toHaveLength(2)
+
+    // Składnik używany TYLKO w usuniętym posiłku znika; wspólny maleje.
+    const rest = await dietRepo.mealsForWeek(START)
+    const stillUsed = new Set(
+      rest.flatMap((m) => m.ingredients.map((i) => normalize(canonicalIngredientName(i.name)))),
+    )
+    for (const name of own) {
+      const key = normalize(canonicalIngredientName(name))
+      const item = after?.items.find((i) => normalize(i.name) === key)
+      if (stillUsed.has(key)) continue
+      expect(item, `${name} został na liście po usunięciu posiłku`).toBeUndefined()
+    }
+    const total = (list: typeof before | undefined) =>
+      (list?.items ?? []).filter((i) => i.unit === 'g').reduce((sum, i) => sum + (i.amount ?? 0), 0)
+    expect(total(after)).toBeLessThan(total(before))
+  })
+
+  it('KRYTYCZNE: nie usuwa posiłku, który jest już zjedzony', async () => {
+    /**
+     * Log jest nienaruszalny i wlicza się do bilansu dnia. Po skasowaniu planu
+     * kalorie nadal by się liczyły, tylko nie byłoby ich przy czym pokazać.
+     * Kolejność jest naturalna: najpierw „Cofnij", potem „Usuń".
+     */
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const meal = (await dietRepo.mealsOnDate(START))[0]!
+    const log = await mealLogRepo.logFromPlan(START, meal.slot, meal.id, meal.computed)
+
+    expect(await dietRepo.removeMeal(meal.id)).toBe(false)
+    expect((await dietRepo.mealsOnDate(START)).some((m) => m.id === meal.id)).toBe(true)
+
+    // Po cofnięciu wpisu usunięcie przechodzi.
+    await mealLogRepo.softDelete(log.id)
+    expect(await dietRepo.removeMeal(meal.id)).toBe(true)
+    expect((await dietRepo.mealsOnDate(START)).some((m) => m.id === meal.id)).toBe(false)
+  })
+
+  it('wstawia posiłek w pusty slot i nie rusza zajętego', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const meal = (await dietRepo.mealsOnDate(START)).find((m) => m.slot === 'lunch')!
+    await dietRepo.removeMeal(meal.id)
+
+    // Propozycje działają też dla dnia z dziurą — to jedyna droga powrotna.
+    const options = await dietRepo.substitutesFor(profile, START, 'lunch', TARGETS)
+    expect(options.length).toBeGreaterThan(0)
+
+    const added = await dietRepo.addMeal(START, 'lunch', options[0]!)
+    expect(added?.slot).toBe('lunch')
+    expect(added?.recipeId).toBe(options[0]!.recipeId)
+    expect(await dietRepo.mealsOnDate(START)).toHaveLength(3)
+
+    // Zajęty slot zostaje nietknięty — dwa posiłki w jednym slocie rozjechałyby
+    // sumy dnia i listę zakupów.
+    expect(await dietRepo.addMeal(START, 'lunch', options[1]!)).toBeUndefined()
+    expect(await dietRepo.mealsOnDate(START)).toHaveLength(3)
+  })
+
+  it('usunięcie wszystkich posiłków dnia zostawia resztę tygodnia', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    for (const meal of await dietRepo.mealsOnDate(START)) {
+      expect(await dietRepo.removeMeal(meal.id)).toBe(true)
+    }
+
+    expect(await dietRepo.mealsOnDate(START)).toHaveLength(0)
+    expect(await dietRepo.hasWeek(START)).toBe(true)
+    expect((await dietRepo.mealsForWeek(START)).length).toBeGreaterThan(0)
   })
 
   it('raportuje dni bez rozwiązania zamiast rzucać wyjątkiem', async () => {

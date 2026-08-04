@@ -627,6 +627,50 @@ describe('ekran Dieta', () => {
     }
     expect(screen.getAllByText(/^\d+ kcal$/).length).toBeGreaterThan(5)
   })
+
+  it('KRYTYCZNE: usunięcie posiłku zostawia slot z wpisem ręcznym i zdejmuje składniki z zakupów', async () => {
+    const profile = await seedProfile()
+    const weekStart = startOfWeek(todayIso())
+    await dietRepo.generateWeek(profile, weekStart, TARGETS)
+    const before = await shoppingRepo.build(weekStart)
+
+    renderAt('/dieta')
+    await screen.findByText('Pozostało dziś')
+    expect(screen.getAllByText('Usuń')).toHaveLength(3)
+
+    fireEvent.click(screen.getAllByText('Usuń')[0] as HTMLElement)
+
+    // Slot nie znika z ekranu — zostaje z dwiema drogami powrotu.
+    expect(await screen.findByText('Brak posiłku w planie')).toBeDefined()
+    expect(screen.getAllByText('Zamień')).toHaveLength(2)
+    expect(screen.getByText('Wstaw z bazy przepisów')).toBeDefined()
+
+    // Posiłek zniknął z planu, a lista zakupów zmalała BEZ osobnego kliknięcia.
+    await waitFor(async () => {
+      expect(await dietRepo.mealsOnDate(todayIso())).toHaveLength(2)
+      const after = await shoppingRepo.forWeek(weekStart)
+      expect(after?.id).toBe(before.id)
+      const grams = (list: typeof before | undefined) =>
+        (list?.items ?? [])
+          .filter((i) => i.unit === 'g')
+          .reduce((sum, i) => sum + (i.amount ?? 0), 0)
+      expect(grams(after)).toBeLessThan(grams(before))
+    })
+  })
+
+  it('zjedzony posiłek nie ma przycisku usuwania', async () => {
+    // Log jest nienaruszalny i wlicza się do bilansu — najpierw „Cofnij".
+    const profile = await seedProfile()
+    const weekStart = startOfWeek(todayIso())
+    await dietRepo.generateWeek(profile, weekStart, TARGETS)
+    const meal = (await dietRepo.mealsOnDate(todayIso()))[0]!
+    await mealLogRepo.logFromPlan(todayIso(), meal.slot, meal.id, meal.computed)
+
+    renderAt('/dieta')
+    await screen.findByText('Pozostało dziś')
+    expect(screen.getByText('Cofnij')).toBeDefined()
+    expect(screen.getAllByText('Usuń')).toHaveLength(2)
+  })
 })
 
 describe('ekran Zakupy', () => {

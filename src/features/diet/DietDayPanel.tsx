@@ -42,6 +42,8 @@ export function DietDayPanel({
   const [substituteSlot, setSubstituteSlot] = useState<MealSlot | null>(null)
   const [manualOpen, setManualOpen] = useState(false)
   const [snackOpen, setSnackOpen] = useState(false)
+  /** Slot, do którego wpisujemy posiłek ręcznie (po usunięciu z planu). */
+  const [manualSlot, setManualSlot] = useState<MealSlot | null>(null)
 
   const data = useLiveQuery(async () => {
     /**
@@ -51,20 +53,29 @@ export function DietDayPanel({
      * powtórka wygląda jak pomyłka generatora — zamiast jak plan: dziś ugotuj
      * podwójną porcję, jutro odgrzej.
      */
-    const [meals, logs, yesterday, tomorrow] = await Promise.all([
+    const [meals, logs, yesterday, tomorrow, weekMeals] = await Promise.all([
       dietRepo.mealsOnDate(date),
       mealLogRepo.byDate(date),
       dietRepo.mealsOnDate(addDays(date, -1)),
       dietRepo.mealsOnDate(addDays(date, 1)),
+      dietRepo.mealsForWeek(date),
     ])
-    return { meals, logs, yesterday, tomorrow }
+    return { meals, logs, yesterday, tomorrow, weekHasMeals: weekMeals.length > 0 }
   }, [date])
 
   if (!data) return <Spinner />
 
   const snackLog = data.logs.find((log) => log.slot === 'snack' && log.source === 'manual')
 
-  if (data.meals.length === 0) {
+  /**
+   * Karta „ułóż jadłospis" tylko wtedy, gdy tygodnia NIE MA.
+   *
+   * Dzień może być pusty także dlatego, że wszystkie posiłki zostały z niego
+   * usunięte ręcznie — wtedy propozycja wygenerowania tygodnia jest odpowiedzią
+   * na pytanie, którego nikt nie zadał. Zamiast niej pokazujemy puste slots
+   * z wpisem ręcznym i wyborem z bazy.
+   */
+  if (data.meals.length === 0 && !data.weekHasMeals) {
     return (
       <div className="grid gap-4">
         <DietSetupCard profile={profile} targets={targets.macros} weekStart={date} />
@@ -82,6 +93,25 @@ export function DietDayPanel({
   const bySlot = new Map(data.meals.map((m) => [m.slot, m]))
   const logByPlannedId = new Map(
     data.logs.filter((l) => l.plannedMealId).map((l) => [l.plannedMealId as string, l]),
+  )
+
+  /**
+   * Ręczne wpisy przypisane do slotu pokazujemy W TYM slocie, nie w „Poza planem".
+   *
+   * Wpis po usunięciu obiadu jest obiadem — jego miejsce jest tam, gdzie stał
+   * usunięty posiłek. W „Poza planem" zostaje to, co jest naprawdę poza planem:
+   * wpisy do slotu, który mimo wszystko ma zaplanowany posiłek.
+   */
+  const manualBySlot = new Map<MealSlot, typeof data.logs>()
+  for (const log of data.logs) {
+    if (log.source !== 'manual' || log.slot === 'snack') continue
+    if (bySlot.has(log.slot)) continue
+    const bucket = manualBySlot.get(log.slot)
+    if (bucket) bucket.push(log)
+    else manualBySlot.set(log.slot, [log])
+  }
+  const offPlanLogs = data.logs.filter(
+    (log) => log.source === 'manual' && log.slot !== 'snack' && bySlot.has(log.slot),
   )
 
   /**
@@ -153,7 +183,22 @@ export function DietDayPanel({
           }
 
           const meal = bySlot.get(slot)
-          if (!meal) return null
+          if (!meal) {
+            /**
+             * Slot bez posiłku — po usunięciu z planu albo w dniu, który nigdy
+             * go nie dostał. Zamiast pustego miejsca dajemy dwie drogi: wpisać
+             * własny posiłek albo wstawić danie z bazy.
+             */
+            return (
+              <EmptySlotCard
+                key={slot}
+                slot={slot}
+                logs={manualBySlot.get(slot) ?? []}
+                onManual={() => setManualSlot(slot)}
+                onPick={() => setSubstituteSlot(slot)}
+              />
+            )
+          }
           return (
             <MealCard
               key={meal.id}
@@ -166,6 +211,13 @@ export function DietDayPanel({
                 if (log) await mealLogRepo.softDelete(log.id)
               }}
               onSubstitute={() => setSubstituteSlot(slot)}
+              onRemove={async () => {
+                await dietRepo.removeMeal(meal.id)
+                // Lista zakupów ma odpowiadać jadłospisowi bez proszenia o to
+                // osobno — inaczej idziesz do sklepu po składniki dania, którego
+                // już nie ma w planie. Przebudowa zachowuje odhaczenia.
+                await shoppingRepo.rebuildIfExists(startOfWeek(date))
+              }}
             />
           )
         })}
@@ -173,11 +225,7 @@ export function DietDayPanel({
 
       <ManualLogButton onOpen={() => setManualOpen(true)} />
 
-      {data.logs.some((l) => l.source === 'manual' && l.slot !== 'snack') && (
-        <ManualLogList
-          logs={data.logs.filter((l) => l.source === 'manual' && l.slot !== 'snack')}
-        />
-      )}
+      {offPlanLogs.length > 0 && <ManualLogList logs={offPlanLogs} />}
 
       <SubstituteSheet
         profile={profile}
@@ -188,6 +236,16 @@ export function DietDayPanel({
         onClose={() => setSubstituteSlot(null)}
       />
       <ManualLogSheet open={manualOpen} date={date} onClose={() => setManualOpen(false)} />
+      {manualSlot && (
+        <ManualLogSheet
+          open
+          date={date}
+          slot={manualSlot}
+          title={`${MEAL_SLOT_LABELS[manualSlot]} — wpis własny`}
+          intro="Ten posiłek nie pochodzi z bazy przepisów, więc nie wejdzie na listę zakupów. Kalorie są obowiązkowe, makra opcjonalne — bez nich dzienny bilans i wyliczenie realnego wydatku byłyby nieprawdziwe."
+          onClose={() => setManualSlot(null)}
+        />
+      )}
       <ManualLogSheet
         open={snackOpen}
         date={date}
@@ -239,6 +297,81 @@ function SweetSnackCard({
         ) : (
           <Button onClick={onOpen}>Wpisz</Button>
         )}
+      </div>
+    </Card>
+  )
+}
+
+/**
+ * Slot bez zaplanowanego posiłku.
+ *
+ * Powstaje po usunięciu posiłku z planu („Usuń" w karcie) i to jest jego główny
+ * powód istnienia: bez tej karty slot znikał z ekranu, a razem z nim droga
+ * powrotna. Są tu dwie — wpisać własny posiłek albo wziąć danie z bazy.
+ *
+ * Wpisy własne pokazujemy TUTAJ, a nie w „Poza planem": wpis po usunięciu obiadu
+ * jest obiadem i jego miejsce jest w miejscu obiadu. Nie wchodzą na listę
+ * zakupów, bo aplikacja nie zna ich składników — mówimy to wprost w karcie.
+ */
+function EmptySlotCard({
+  slot,
+  logs,
+  onManual,
+  onPick,
+}: {
+  slot: MealSlot
+  logs: readonly { id: string; label?: string; macros: Macros }[]
+  onManual: () => void
+  onPick: () => void
+}) {
+  return (
+    <Card>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs tracking-wide text-[var(--color-text-dim)] uppercase">
+            {MEAL_SLOT_LABELS[slot]}
+          </p>
+          <p className="mt-0.5 font-medium">
+            {logs.length > 0 ? 'Wpisane ręcznie' : 'Brak posiłku w planie'}
+          </p>
+          {logs.length === 0 && (
+            <p className="mt-0.5 text-sm text-[var(--color-text-dim)]">
+              Wpisz, co jesz, albo wstaw danie z bazy przepisów.
+            </p>
+          )}
+        </div>
+        {logs.length === 0 && <Button onClick={onManual}>Wpisz</Button>}
+      </div>
+
+      {logs.length > 0 && (
+        <ul className="mt-2 grid gap-1 text-sm">
+          {logs.map((log) => (
+            <li key={log.id} className="flex items-center justify-between gap-3">
+              <span>{log.label ?? 'Bez nazwy'}</span>
+              <span className="flex shrink-0 items-center gap-3 text-[var(--color-text-dim)]">
+                {log.macros.kcal} kcal
+                <button
+                  type="button"
+                  onClick={() => mealLogRepo.softDelete(log.id)}
+                  className="text-[var(--color-danger)]"
+                >
+                  usuń
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="mt-2 flex gap-3 text-sm">
+        {logs.length > 0 && (
+          <button type="button" onClick={onManual} className="min-h-11 text-[var(--color-accent)]">
+            Dopisz kolejny
+          </button>
+        )}
+        <button type="button" onClick={onPick} className="min-h-11 text-[var(--color-text-dim)]">
+          Wstaw z bazy przepisów
+        </button>
       </div>
     </Card>
   )
@@ -373,14 +506,23 @@ function SubstituteSheet({
     [slot, date, profile.id],
   )
 
+  /**
+   * Podmiana albo WSTAWIENIE, zależnie od tego, czy slot jest zajęty.
+   *
+   * Ten sam arkusz obsługuje oba przypadki, bo pytanie jest to samo: „które
+   * danie z bazy ma tu stanąć". Po usunięciu posiłku slot jest pusty i wtedy
+   * `addMeal` jest jedyną drogą powrotną.
+   */
   async function replace(replacement: ScaledMeal) {
-    if (!currentMeal) return
+    if (!slot) return
     setBusy(true)
     try {
-      await dietRepo.replaceMeal(currentMeal.id, replacement)
+      if (currentMeal) await dietRepo.replaceMeal(currentMeal.id, replacement)
+      else await dietRepo.addMeal(date, slot, replacement)
       // Lista zakupów przestała odpowiadać jadłospisowi — przebudowa
-      // zachowuje odhaczone pozycje.
-      await shoppingRepo.build(startOfWeek(date))
+      // zachowuje odhaczone pozycje. Tylko gdy lista istnieje: budowanie jej
+      // przy okazji edycji dnia byłoby zrobieniem czegoś, o co nikt nie prosił.
+      await shoppingRepo.rebuildIfExists(startOfWeek(date))
       onClose()
     } finally {
       setBusy(false)

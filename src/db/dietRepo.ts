@@ -201,8 +201,9 @@ export const dietRepo = {
     limit?: number,
   ): Promise<ScaledMeal[]> {
     const meals = await dietRepo.mealsOnDate(date)
-    if (meals.length === 0) return []
-
+    // Dzień bez posiłków też dostaje propozycje: po usunięciu wszystkiego trzeba
+    // mieć skąd wstawić danie z powrotem. Ranking liczy się wtedy względem
+    // pustego dnia, czyli faworyzuje pozycje najbliższe całemu celowi.
     const input = solverInput(profile, targets, `${profile.id}|${date}|sub`)
     // Dzień do wyceny musi być liczony względem TEGO SAMEGO celu, z którego
     // powstał jadłospis — czyli pomniejszonego o rezerwę na przekąskę.
@@ -227,6 +228,47 @@ export const dietRepo = {
     }
     await db.plannedMeals.put(updated)
     return updated
+  },
+
+  /**
+   * Usuwa zaplanowany posiłek z jadłospisu.
+   *
+   * Miękko (`deletedAt`), jak wszystkie dane użytkownika. Zwraca `false`, gdy
+   * usunięcie się nie odbyło.
+   *
+   * ODMAWIA usunięcia posiłku, który jest już ZALOGOWANY jako zjedzony. Log jest
+   * nienaruszalny i liczy się do dziennego bilansu, więc po skasowaniu planu
+   * kalorie nadal by się liczyły, tylko nie byłoby ich przy czym pokazać —
+   * „pozostało dziś" pokazywałoby ubytek bez powodu. Kolejność jest naturalna:
+   * najpierw „Cofnij", potem „Usuń".
+   */
+  async removeMeal(mealId: Uuid): Promise<boolean> {
+    const meal = await db.plannedMeals.get(mealId)
+    if (!meal || meal.deletedAt) return false
+
+    const logs = alive(await db.mealLogs.where('date').equals(meal.date).toArray())
+    if (logs.some((log) => log.plannedMealId === mealId)) return false
+
+    const now = stamp()
+    await db.plannedMeals.put({ ...meal, deletedAt: now, updatedAt: now })
+    return true
+  },
+
+  /**
+   * Wstawia posiłek w PUSTY slot dnia — droga powrotna po usunięciu.
+   *
+   * Bez tego usunięcie posiłku byłoby nieodwracalne inaczej niż przez
+   * wygenerowanie całego tygodnia od nowa, co zmieniłoby też pozostałe dni.
+   * Zajęty slot zostaje nietknięty (do podmiany jest `replaceMeal`) — dwa
+   * posiłki w jednym slocie rozjechałyby sumy dnia i listę zakupów.
+   */
+  async addMeal(date: IsoDate, slot: MealSlot, meal: ScaledMeal): Promise<PlannedMeal | undefined> {
+    const existing = await dietRepo.mealsOnDate(date)
+    if (existing.some((m) => m.slot === slot)) return undefined
+
+    const planned = toPlannedMeal(date, { ...meal, slot }, stamp())
+    await db.plannedMeals.add(planned)
+    return planned
   },
 
   /**

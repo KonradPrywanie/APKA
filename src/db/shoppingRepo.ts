@@ -89,6 +89,23 @@ export const shoppingRepo = {
     return list
   },
 
+  /**
+   * Przebudowuje listę, ale TYLKO gdy już istnieje.
+   *
+   * Tym idą zmiany jadłospisu: usunięcie posiłku, podmiana na zamiennik,
+   * wstawienie posiłku w pusty slot. Lista zakupów ma odpowiadać jadłospisowi
+   * bez proszenia o to osobno — inaczej człowiek idzie do sklepu z listą, która
+   * zawiera składniki dania skasowanego trzy dni wcześniej.
+   *
+   * „Tylko gdy istnieje" jest istotne: budowanie listy przy okazji edycji dnia
+   * tworzyłoby ją komuś, kto jeszcze nigdy jej nie zbudował, i to bez pytania.
+   */
+  async rebuildIfExists(weekStart: IsoDate): Promise<ShoppingList | undefined> {
+    const existing = await shoppingRepo.forWeek(weekStart)
+    if (!existing) return undefined
+    return shoppingRepo.build(weekStart)
+  },
+
   /** Buduje listę tylko wtedy, gdy jeszcze jej nie ma. */
   async ensure(weekStart: IsoDate): Promise<ShoppingList | undefined> {
     const existing = await shoppingRepo.forWeek(weekStart)
