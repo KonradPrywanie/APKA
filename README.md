@@ -145,27 +145,34 @@ src/
     Aplikacja nie dobiera ćwiczeń — odpowiada za kalendarz, ciężary z logu
     i podmianę na alternatywę. W zapisie trenera zmienia dokładnie dwie rzeczy,
     obie tylko w deloadzie: jedną serię mniej i 10% mniej ciężaru.
-21. **Instruktaże wideo są w `data/exerciseVideos.ts`** — pliku kuratorowanym
+21. **Obniżkę deloadu liczy JEDNA funkcja** (`deloadWeight` w
+    `domain/training/progression.ts`) i przechodzą przez nią wszystkie trzy drogi
+    ustawiania obciążenia: budowanie sesji z arkusza, progresja z logu
+    i aktualizacja tygodnia z historii. Gdy reguła żyła tylko w pierwszej z nich,
+    dwie pozostałe wpisywały do deloadu pełny (a po progresji nawet wyższy)
+    ciężar — „tydzień lżejszy" wychodził cięższy od poprzedniego. Obniżka
+    zaokrągla W DÓŁ, bo do najbliższego kroku wracała na ciężar akumulacji.
+22. **Instruktaże wideo są w `data/exerciseVideos.ts`** — pliku kuratorowanym
     ręcznie, poza generowanym `workouts.ts`, żeby ponowny import nie skasował
     linków. `exerciseVideo` bierze najpierw materiał z arkusza (gdy trener
     uzupełni kolumnę), potem kuratorowany, a na końcu ZAWSZE ma wyjście awaryjne:
     wyszukiwanie w YouTube po nazwie ćwiczenia. Przycisk nie ma prawa prowadzić
     w pustkę, także gdy konkretny film zniknie.
-22. **Przypomnienia idą przez kalendarz telefonu, nie przez powiadomienia**
+23. **Przypomnienia idą przez kalendarz telefonu, nie przez powiadomienia**
     (`domain/calendar/ics.ts`): PWA bez serwera nie obudzi się w sobotę o 9:00.
     Aplikacja generuje plik `.ics` — jedno wydarzenie z `RRULE` na 12 tygodni,
     czas zmiennoprzecinkowy (bez strefy), `UID` zależny od daty startu, żeby
     ponowny import nadpisywał serię, a nie dublował.
-23. **Alergeny i styl diety są WYLICZANE z nazw składników** (`domain/diet/derive.ts`),
+24. **Alergeny i styl diety są WYLICZANE z nazw składników** (`domain/diet/derive.ts`),
     bo arkusz ich nie deklaruje. To filtr wygody, nie gwarancja medyczna — i tak
     jest opisany w interfejsie. Przy stylu diety wymagamy dowodu roślinności:
     wątpliwy przepis zostaje wszystkożerny.
 
-24. **Każdy nieudany zapis musi to POWIEDZIEĆ.** `try/finally` bez `catch`
+25. **Każdy nieudany zapis musi to POWIEDZIEĆ.** `try/finally` bez `catch`
     zamienia awarię w ciszę, a cisza w tej aplikacji wygląda jak sukces —
     użytkowniczka wychodzi z siłowni przekonana, że trening jest w historii.
     Wzór: lokalny `error` w stanie + `Callout tone="warn"` przy przycisku.
-25. **Granica błędu (`app/ErrorBoundary.tsx`) jest częścią umowy z użytkownikiem.**
+26. **Granica błędu (`app/ErrorBoundary.tsx`) jest częścią umowy z użytkownikiem.**
     Dane są tylko w przeglądarce, więc biały ekran czyta się jak ich utrata.
     Ekran awaryjny mówi wprost, że dane są całe, pokazuje treść błędu i daje
     wyjście.

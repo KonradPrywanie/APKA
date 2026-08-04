@@ -7,7 +7,7 @@ import type {
   WorkoutSlot,
 } from '../types'
 import type { WeekLoad } from './mesocycle'
-import { roundToWeightStep } from './progression'
+import { deloadWeight } from './progression'
 
 /**
  * Sesja siłowa z GOTOWEGO treningu.
@@ -26,8 +26,6 @@ import { roundToWeightStep } from './progression'
 
 /** Docelowe RPE, którego arkusz nie podaje. */
 const TARGET_RPE = 8
-/** O ile obniżamy obciążenie w tygodniu deloadu. */
-const DELOAD_LOAD_FACTOR = 0.9
 const MIN_SETS = 2
 /** Sekundy na powtórzenie — do szacowania czasu sesji. */
 const SECONDS_PER_REP = 4
@@ -98,7 +96,7 @@ export function plannedWorkoutExercise(
     base === null
       ? null
       : deload
-        ? roundToWeightStep(base * DELOAD_LOAD_FACTOR)
+        ? deloadWeight(base)
         : base
 
   const set: PlannedSet = { reps: exercise.reps, weightKg, targetRpe: TARGET_RPE }

@@ -20,7 +20,11 @@ import {
   type AchievedCardio,
 } from '@/domain/training/history'
 import { MissingPlanInputsError, missingPlanInputs } from '@/domain/training/planInputs'
-import { applyProgression, evaluateProgression } from '@/domain/training/progression'
+import {
+  applyProgression,
+  deloadWeight,
+  evaluateProgression,
+} from '@/domain/training/progression'
 import { BLOCK_LENGTH_WEEKS, weekLoad } from '@/domain/training/mesocycle'
 import { runSession, swimSession } from '@/domain/training/cardio'
 import { estimateMinutes, plannedWorkoutExercise } from '@/domain/training/workout'
@@ -698,7 +702,15 @@ export async function applyWeekProgression(
       })
 
       changed = true
-      return { ...targetExercise, sets: applyProgression(targetExercise.sets, result) }
+      // Faza tygodnia DOCELOWEGO decyduje o obciążeniu: w deloadzie progresja
+      // wchodzi obniżona, inaczej „tydzień lżejszy" wychodził cięższy od
+      // poprzedniego — patrz `ApplyProgressionOptions`.
+      return {
+        ...targetExercise,
+        sets: applyProgression(targetExercise.sets, result, {
+          deload: target.phase === 'deload',
+        }),
+      }
     })
 
     if (changed) {
@@ -806,14 +818,24 @@ export async function refreshWeekFromHistory(
         // Ćwiczenie objęte progresją z poprzedniego tygodnia już ma swój ciężar.
         if (progressedExerciseIds.has(exercise.exerciseId)) return exercise
 
-        const known = knownLoads.get(exercise.exerciseId)
-        if (known === undefined) return exercise
+        const achieved = knownLoads.get(exercise.exerciseId)
+        if (achieved === undefined) return exercise
+        /**
+         * W deloadzie ciężar z historii wchodzi OBNIŻONY.
+         *
+         * Bez tego przycisk „zaktualizuj tydzień z historii" kasował deload:
+         * wpisywał pełny ciężar roboczy w tydzień, którego jedynym zadaniem jest
+         * być lżejszym. To ta sama pomyłka, którą naprawiliśmy w progresji.
+         */
+        const known = load.phase === 'deload' ? deloadWeight(achieved) : achieved
         if (exercise.sets.every((set) => set.weightKg === known)) return exercise
 
         changed = true
         carried.push({
           exerciseId: exercise.exerciseId,
           exerciseName: WORKOUT_EXERCISES_BY_ID.get(exercise.exerciseId)?.name ?? exercise.exerciseId,
+          // Raportujemy ciężar FAKTYCZNIE wpisany, nie ten z historii —
+          // podsumowanie nie ma prawa pokazywać innej liczby niż plan.
           weightKg: known,
         })
         return { ...exercise, sets: exercise.sets.map((set) => ({ ...set, weightKg: known })) }

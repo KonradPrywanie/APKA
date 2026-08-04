@@ -92,6 +92,77 @@ z naciskiem na to, czy same poprawki nie wprowadziły nowych problemów.
 
 ---
 
+## Drugi przegląd techniczny 2026-07-30 (sesja szesnasta)
+
+Powtórny przelot po projekcie. Równoległy przegląd sześciu wymiarów przez agentów
+NIE WYKONAŁ SIĘ — wszystkie sześć dostało limit sesji. Przegląd zrobiony ręcznie,
+z naciskiem na pliki nieczytane wcześniej (matematyka treningowa i `planRepo`).
+
+### Naprawione
+
+- [x] **NAJPOWAŻNIEJSZE: progresja kasowała deload.** Po zalogowaniu tygodnia
+      akumulacji progresja wpisywała PODNIESIONY ciężar także w tydzień deloadu.
+      Zmierzone na prawdziwym planie: akumulacja 40 kg → deload dostawał 42,5 kg
+      zamiast 35 kg, przy jednej serii mniej. Tydzień, którego jedynym zadaniem
+      jest być lżejszym, wychodził o 21% CIĘŻSZY od poprzedniego — rytm 3 + 1
+      przestawał istnieć, choć plan nadal go pokazywał (`phase: 'deload'`).
+      Ta sama pomyłka była w DRUGIEJ drodze: przycisk „zaktualizuj tydzień
+      z historii" wpisywał pełny ciężar roboczy w deload.
+      Naprawa: reguła obniżki żyje teraz w jednym miejscu (`deloadWeight`
+      w `domain/training/progression.ts`), a korzystają z niej wszystkie trzy
+      drogi ustawiania obciążenia — budowanie sesji z arkusza, progresja z logu
+      i aktualizacja z historii. `applyProgression` dostało opcję `deload`;
+      w deloadzie nie dokładamy też POWTÓRZEŃ przy ćwiczeniach z masą własną.
+      Drugie odkrycie w trakcie: obniżka musi zaokrąglać **w dół**, nie do
+      najbliższego kroku. Przy 32,5 kg dziewięćdziesiąt procent to 29,25 kg,
+      a najbliższy krok to 30 kg — dokładnie tyle, ile było w akumulacji, czyli
+      deload „lżejszy" o zero kilogramów. Podłoga to jeden krok (2,5 kg), bo
+      zero kilogramów nie jest deloadem.
+- [x] **Eksport CSV mieszał polskie nagłówki z surowymi kluczami z kodu.**
+      Kolumna „Posiłek" zawierała `lunch`, `snack`, `other`; „Status" — `done`,
+      `partial`; „Dyscyplina" — `run`, `strength`. W tym samym wierszu źródło
+      było już przetłumaczone („z planu"). Teraz wszystkie kolumny po polsku,
+      przez wspólne słowniki; doszedł `SESSION_STATUS_LABELS` (jedno miejsce
+      zamiast kopii w ekranie sesji).
+- [x] **Dzień BEZ jadłospisu nie pokazywał wpisów poza planem.** Gałąź „brak
+      jadłospisu" liczyła kalorie do bilansu („zjedzone 750 z 1742"), ale nie
+      wyświetlała ani co to było, ani skąd to usunąć. Ten sam błąd, który
+      naprawiliśmy dzień wcześniej dla dnia Z jadłospisem — tylko w drugiej
+      gałęzi tego samego komponentu.
+- [x] **Ekran awaryjny odsyłał do karty, której nie ma.** Mój własny błąd
+      z poprzedniej sesji: `ErrorBoundary` radził „zrób kopię danych w Profilu
+      (Kopia zapasowa → Pobierz kopię)", a ta karta jest w tej wersji świadomie
+      UKRYTA. Ekran awaryjny to ostatnie miejsce, w którym wolno wysłać człowieka
+      po nic. Jest na to test.
+- [x] **Odmiana polska w interfejsie:** „1 pomiar(ów)" i „Przywrócono 5
+      rekord(ów)" zamienione na `measurementsLabel` / `recordsLabel` (projekt ma
+      `countLabel` dokładnie na to).
+- [x] Nieudane generowanie jadłospisu i nieudany zapis profilu w kreatorze
+      startowym pokazują teraz komunikat (dopełnienie poprzedniej sesji —
+      kreator był najgorszym możliwym miejscem na ciche milczenie, bo bez profilu
+      aplikacja nie wpuszcza dalej).
+
+### Sprawdzone i bez zastrzeżeń
+
+- `npx tsc -b --force` czysto, **595 testów** przechodzi, build 4,3 s, `npm audit` 0 luk.
+- **Powtarzalność:** trzy kolejne przebiegi pełnego zestawu — bez migotania.
+- **Strefy czasowe:** zestaw przechodzi w `Pacific/Kiritimati` (UTC+14),
+  `Pacific/Midway` (UTC-11) i `America/New_York`. Parsowanie dat na południe UTC
+  robi swoje.
+- **Wersja ZBUDOWANA** (nie tylko dev): `vite preview`, service worker
+  aktywowany, precache zawiera cały szkielet — `index.html`, CSS, główny pakiet,
+  **leniwy fragment wykresów**, ikony i manifest. Twierdzenie z komentarza
+  w `App.tsx`, że leniwy podział nie psuje trybu offline, jest prawdziwe.
+- Układ tygodnia z planu: sob basen, pon bieg, wt i czw siłownia — zgodnie
+  z `FIXED_WEEK_LAYOUT`.
+- `kcalTarget`: kolejność ograniczeń poprawna (cel → limit deficytu → ręczne
+  nadpisanie → podłoga bezpieczeństwa → ostrzeżenie o BMR). Ręczne nadpisanie
+  omija limit deficytu świadomie i jest to opisane.
+- Zapis sesji treningowej na prawdziwym planie: 15 serii w logu, progresja
+  policzona, ekran „Dziś" pokazuje wykonane.
+
+---
+
 ## Przegląd techniczny 2026-07-30 (sesja piętnasta)
 
 Przejście po całym projekcie: typy, testy, build, `npm audit`, martwy kod,
@@ -1137,6 +1208,10 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Jedno wydarzenie z `RRULE` zamiast 12 wpisów | jedna pozycja do skasowania w kalendarzu zamiast dwunastu |
 | 2026-07-30 | Ekran awaryjny nie odsyła do ukrytej karty kopii | instrukcja prowadząca w miejsce, którego nie ma, jest gorsza niż brak instrukcji |
 | 2026-07-30 | Eksport CSV mówi po polsku w każdej kolumnie | „Posiłek: other" w arkuszu to przeciek implementacji, a nie informacja |
+| 2026-07-30 | Reguła obniżki deloadu w JEDNYM miejscu (`deloadWeight`) | żyła tylko w budowaniu sesji, więc progresja i aktualizacja z historii kasowały deload |
+| 2026-07-30 | Obniżka deloadu zaokrągla W DÓŁ | do najbliższego kroku wracała na ciężar akumulacji: deload lżejszy o zero kilogramów |
+| 2026-07-30 | W deloadzie nie dokładamy powtórzeń przy masie własnej | to ten sam błąd co dokładanie kilogramów, tylko w innej jednostce |
+| 2026-07-30 | Wszystkie kolumny CSV po polsku | nagłówki były polskie, a wartości surowymi kluczami z kodu (`lunch`, `done`, `other`) |
 | 2026-07-30 | `react-router-dom` → `react-router@8` | łatka podatności jest tylko w 8.x, a `react-router-dom` skończył się na 7.x |
 | 2026-07-30 | Granica błędu na zewnątrz routera | biały ekran w aplikacji local-first wygląda jak utrata danych, nie jak błąd jednego ekranu |
 | 2026-07-30 | Osobny slot `other` na wpisy poza planem | drugi wpis dnia był niewidoczny, choć odejmował kalorie — bilans bez pozycji do wytłumaczenia |

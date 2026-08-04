@@ -632,6 +632,61 @@ describe('applyWeekProgression', () => {
     expect((weight as number) % 2.5).toBe(0)
   })
 
+  it('KRYTYCZNE: progresja nie kasuje deloadu — tydzień lżejszy zostaje lżejszy', async () => {
+    /**
+     * REGRESJA na prawdziwym planie. Plan 4-tygodniowy ma deload w czwartym
+     * tygodniu (rytm 3 + 1). Po zalogowaniu tygodnia trzeciego progresja
+     * wpisywała do deloadu PODNIESIONY ciężar, więc tydzień, którego jedynym
+     * zadaniem jest być lżejszym, wychodził cięższy od poprzedniego.
+     */
+    const profile = await seedProfile()
+    const { plan } = await planRepo.generateAndSave(profile, START, { weeks: 4 })
+
+    const deloadWeek = await planRepo.sessionsForWeek(plan.id, 3)
+    expect(deloadWeek.every((s) => s.phase === 'deload'), 'czwarty tydzień nie jest deloadem').toBe(
+      true,
+    )
+
+    const source = (await planRepo.sessionsForWeek(plan.id, 2)).find(
+      (s) => s.payload.kind === 'strength',
+    )!
+    const exercise = (source.payload as StrengthPayload).exercises[0]!
+    const accumulationWeight = exercise.sets[0]?.weightKg as number
+    const deloadBefore = (
+      deloadWeek.find((s) => s.dayOfWeek === source.dayOfWeek)?.payload as StrengthPayload
+    ).exercises.find((e) => e.exerciseId === exercise.exerciseId)?.sets[0]?.weightKg as number
+    expect(deloadBefore).toBeLessThan(accumulationWeight)
+
+    // Trzeci tydzień wykonany w pełni przy niskim RPE → progresja w górę.
+    await sessionLogRepo.record(
+      { plannedSessionId: source.id, date: source.date, type: 'strength', status: 'done' },
+      exercise.sets.map((set, index) => ({
+        exerciseId: exercise.exerciseId,
+        setIndex: index,
+        reps: set.reps,
+        weightKg: accumulationWeight,
+        rpe: 7,
+      })),
+    )
+
+    const summary = await applyWeekProgression(plan.id, 3)
+    expect(summary.entries.some((e) => e.verdict === 'advance')).toBe(true)
+
+    const after = (
+      (await planRepo.sessionsForWeek(plan.id, 3)).find((s) => s.dayOfWeek === source.dayOfWeek)
+        ?.payload as StrengthPayload
+    ).exercises.find((e) => e.exerciseId === exercise.exerciseId)!
+
+    const deloadAfter = after.sets[0]?.weightKg as number
+    // Sedno: deload pozostaje LŻEJSZY niż tydzień, który go poprzedza.
+    expect(deloadAfter, `deload ${deloadAfter} kg vs akumulacja ${accumulationWeight} kg`)
+      .toBeLessThan(accumulationWeight)
+    // I nadal nosi sygnał progresji: jest cięższy niż deload policzony ze starego ciężaru.
+    expect(deloadAfter).toBeGreaterThanOrEqual(deloadBefore)
+    // Deload zdejmuje też serię — to się nie zmienia.
+    expect(after.sets.length).toBeLessThan(exercise.sets.length)
+  })
+
   it('plan wykonany przy wysokim RPE zostawia obciążenie bez zmian', async () => {
     const { plan, source, exercise } = await setup()
     await logSession(source, exercise, (reps) => ({ reps, weightKg: BASE_WEIGHT, rpe: 9.5 }))
@@ -994,6 +1049,29 @@ describe('refreshWeekFromHistory', () => {
     if (!target || target.payload.kind !== 'strength') return undefined
     return target.payload.exercises.find((e) => e.exerciseId === exerciseId)?.sets[0]?.weightKg
   }
+
+  it('KRYTYCZNE: aktualizacja z historii też nie kasuje deloadu', async () => {
+    /**
+     * Ta sama pomyłka, druga droga: przycisk „zaktualizuj tydzień z historii"
+     * wpisywał pełny ciężar roboczy w tydzień deloadu.
+     */
+    const { profile, plan, exercise } = await setupWithLog(7)
+
+    const deloadWeek = await planRepo.sessionsForWeek(plan.id, 3)
+    expect(deloadWeek.every((s) => s.phase === 'deload')).toBe(true)
+    const day = deloadWeek.find((s) => s.payload.kind === 'strength')!.dayOfWeek
+
+    const summary = await refreshWeekFromHistory(profile, 3)
+    expect(summary, 'brak podsumowania — tydzień poza planem?').not.toBeNull()
+    const weight = (await weightIn(plan.id, 3, day, exercise.exerciseId)) as number
+
+    expect(weight).toBeLessThan(BASE_WEIGHT)
+    // Podsumowanie pokazuje ciężar FAKTYCZNIE wpisany, nie ten z historii.
+    for (const carried of summary!.carried) {
+      if (carried.exerciseId !== exercise.exerciseId) continue
+      expect(carried.weightKg).toBe(weight)
+    }
+  })
 
   it('KRYTYCZNE: przenosi progresję z poprzedniego tygodnia na wskazany', async () => {
     const { profile, plan, source, exercise } = await setupWithLog(7)

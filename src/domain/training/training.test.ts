@@ -28,8 +28,10 @@ import {
   verifyWeekdayAlignment,
 } from './planGenerator'
 import {
+  DELOAD_LOAD_FACTOR,
   WEIGHT_STEP_KG,
   applyProgression,
+  deloadWeight,
   evaluateProgression,
   trainingVolumeKg,
 } from './progression'
@@ -1318,6 +1320,61 @@ describe('evaluateProgression', () => {
     })
     const next = applyProgression(plannedSets(4, 8, 80), result)
     expect(next.every((s) => s.weightKg === 82.5)).toBe(true)
+  })
+
+  it('KRYTYCZNE: w deloadzie progresja wchodzi OBNIŻONA, nie podniesiona', () => {
+    /**
+     * REGRESJA. Progresja wpisywała podniesiony ciężar także w tydzień deloadu,
+     * więc „tydzień lżejszy" wychodził CIĘŻSZY od poprzedniego: przy 40 kg
+     * i skoku 2,5 kg deload dostawał 42,5 kg zamiast 35 kg. Zostawała mu jedna
+     * seria mniej — a to nie deload, tylko krótszy trening z rekordowym ciężarem.
+     * Rytm 3 + 1 przestawał wtedy istnieć, choć plan nadal go pokazywał.
+     */
+    const result = evaluateProgression({
+      planned: plannedSets(3, 8, 40),
+      logged: [setLog(8, 40, 7), setLog(8, 40, 7), setLog(8, 40, 7)],
+      pattern: 'hinge',
+    })
+    expect(result.verdict).toBe('advance')
+    const progressed = result.suggestedWeightKg as number
+    expect(progressed).toBeGreaterThan(40)
+
+    const accumulation = applyProgression(plannedSets(3, 8, 40), result)
+    const deload = applyProgression(plannedSets(2, 8, 35), result, { deload: true })
+
+    // Deload jest lżejszy i od akumulacji, i od tego, co dyktuje progresja.
+    expect(deload[0]?.weightKg).toBe(deloadWeight(progressed))
+    expect(deload[0]?.weightKg as number).toBeLessThan(accumulation[0]?.weightKg as number)
+    expect(deload[0]?.weightKg as number).toBeLessThan(40)
+    // Wszystkie serie tak samo — nie tylko pierwsza.
+    expect(deload.every((s) => s.weightKg === deloadWeight(progressed))).toBe(true)
+  })
+
+  it('w deloadzie nie dokładamy też powtórzeń przy masie własnej', () => {
+    // Ćwiczenie bez ciężaru: postęp zapisuje się powtórzeniem. W deloadzie
+    // dokładanie powtórzeń jest tym samym błędem, co dokładanie kilogramów.
+    const result = evaluateProgression({
+      planned: plannedSets(3, 12, null),
+      logged: [setLog(12, null, 7), setLog(12, null, 7), setLog(12, null, 7)],
+      pattern: 'core',
+    })
+    expect(result.verdict).toBe('advance')
+    expect(result.suggestedWeightKg).toBeNull()
+
+    expect(applyProgression(plannedSets(3, 12, null), result)[0]?.reps).toBe(13)
+    expect(applyProgression(plannedSets(2, 12, null), result, { deload: true })[0]?.reps).toBe(12)
+  })
+
+  it('deloadWeight zdejmuje 10% i trzyma się kroku obciążenia', () => {
+    expect(DELOAD_LOAD_FACTOR).toBe(0.9)
+    for (const weight of [20, 40, 42.5, 62.5, 100]) {
+      const reduced = deloadWeight(weight)
+      expect(reduced, `${weight} kg`).toBeLessThan(weight)
+      expect(reduced % WEIGHT_STEP_KG, `${weight} kg → ${reduced}`).toBe(0)
+      // Zaokrąglenie W DÓŁ: nigdy powyżej dokładnych 90% i nie dalej niż o krok.
+      expect(reduced).toBeLessThanOrEqual(weight * DELOAD_LOAD_FACTOR)
+      expect(reduced).toBeGreaterThan(weight * DELOAD_LOAD_FACTOR - WEIGHT_STEP_KG)
+    }
   })
 })
 

@@ -11,6 +11,15 @@ export interface ProgressionResult {
 
 /** Najmniejszy praktyczny skok obciążenia (para talerzy 1,25 kg). */
 export const WEIGHT_STEP_KG = 2.5
+/**
+ * O ile obniżamy obciążenie w tygodniu deloadu.
+ *
+ * Mieszka TUTAJ, a nie w `workout.ts`, bo to reguła o obciążeniu i potrzebują
+ * jej trzy drogi: budowanie sesji z arkusza, progresja z logu i aktualizacja
+ * tygodnia z historii. Wcześniej liczba żyła tylko w pierwszej z nich, więc
+ * dwie pozostałe deload po cichu KASOWAŁY — patrz `deloadWeight`.
+ */
+export const DELOAD_LOAD_FACTOR = 0.9
 /** Powyżej tego RPE serie były zbyt ciężkie, żeby dokładać obciążenie. */
 export const RPE_CEILING_FOR_ADVANCE = 8
 /** Niedobór powtórzeń, przy którym cofamy obciążenie. */
@@ -111,20 +120,58 @@ export function evaluateProgression(input: ProgressionInput): ProgressionResult 
 }
 
 /**
+ * Ciężar tygodnia deloadu z ciężaru roboczego.
+ *
+ * Jedno miejsce na to przeliczenie, żeby każda droga ustawiania obciążenia
+ * (arkusz, progresja, historia) obniżała je tak samo.
+ *
+ * Zaokrąglamy W DÓŁ, nie do najbliższego kroku, i to nie jest drobiazg:
+ * przy 32,5 kg dziewięćdziesiąt procent to 29,25 kg, a najbliższy krok to
+ * 30 kg — dokładnie tyle, ile było w tygodniu akumulacji. Deload wychodził
+ * wtedy „lżejszy" o zero kilogramów. W dół daje 27,5 kg, czyli tydzień
+ * faktycznie lżejszy.
+ *
+ * Podłoga to jeden krok: przy hantlach 2,5 kg nie ma czego zdejmować, a zero
+ * kilogramów nie jest deloadem, tylko brakiem ćwiczenia.
+ */
+export function deloadWeight(weightKg: number): number {
+  const reduced = Math.floor((weightKg * DELOAD_LOAD_FACTOR) / WEIGHT_STEP_KG) * WEIGHT_STEP_KG
+  return Math.max(WEIGHT_STEP_KG, reduced)
+}
+
+export interface ApplyProgressionOptions {
+  /**
+   * Czy tydzień docelowy jest deloadem.
+   *
+   * KLUCZOWE, a wcześniej tego nie było: progresja wpisywała podniesiony ciężar
+   * także w tydzień deloadu, więc „tydzień lżejszy" wychodził CIĘŻSZY niż
+   * poprzedni (przy 40 kg i skoku o 2,5 kg deload dostawał 42,5 kg zamiast
+   * 35 kg). Rytm 3 + 1 przestawał wtedy istnieć — zostawała mu jedna seria
+   * mniej, a to nie jest deload, tylko krótszy trening z rekordowym ciężarem.
+   */
+  deload?: boolean
+}
+
+/**
  * Nakłada wynik progresji na serie kolejnego tygodnia.
  *
  * Przy `advance` z masą własną (brak sugerowanego ciężaru) dokładamy jedno
- * powtórzenie — inaczej postęp nie miałby gdzie się zapisać.
+ * powtórzenie — inaczej postęp nie miałby gdzie się zapisać. W deloadzie
+ * powtórzeń NIE dokładamy z tego samego powodu, dla którego zdejmujemy ciężar.
  */
 export function applyProgression(
   nextPlanned: readonly PlannedSet[],
   result: ProgressionResult,
+  options: ApplyProgressionOptions = {},
 ): PlannedSet[] {
+  const deload = options.deload === true
+
   return nextPlanned.map((set) => {
     if (result.suggestedWeightKg !== null) {
-      return { ...set, weightKg: result.suggestedWeightKg }
+      const weightKg = deload ? deloadWeight(result.suggestedWeightKg) : result.suggestedWeightKg
+      return { ...set, weightKg }
     }
-    if (result.verdict === 'advance') {
+    if (result.verdict === 'advance' && !deload) {
       return { ...set, reps: set.reps + 1 }
     }
     return { ...set }
