@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router'
 import { bmi, bmiCategory, nutritionTargets } from '@/domain/calc'
 import { BMI_CATEGORY_LABELS_PL } from '@/domain/calc/bmi'
 import {

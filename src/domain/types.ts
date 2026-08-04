@@ -506,7 +506,19 @@ export type Unit = 'g' | 'ml' | 'piece'
  * lepiej zaplanować miejsce na coś, co i tak się zdarzy, niż potem tłumaczyć
  * przekroczony bilans.
  */
-export type MealSlot = 'lunch' | 'afternoon' | 'snack' | 'dinner'
+/**
+ * Pory posiłków. Solver układa trzy (`MEAL_SLOTS`), a `snack` ma odłożony budżet
+ * i treść wpisywaną ręcznie.
+ *
+ * `other` to wpis POZA porządkiem dnia — „zjadłem coś innego". Wcześniej takie
+ * wpisy szły do slotu `snack`, bo formularz nie miał innego wyboru. Skutki były
+ * dwa i oba mylące: pizza pokazywała się w karcie „słodka przekąska", a drugi
+ * i każdy kolejny wpis z tego dnia był NIEWIDOCZNY, choć liczył się do bilansu —
+ * „pozostało dziś" spadało bez pozycji, przy której to widać.
+ *
+ * `other` nie występuje w przepisach ani w planie: tylko w logu.
+ */
+export type MealSlot = 'lunch' | 'afternoon' | 'snack' | 'dinner' | 'other'
 
 /**
  * Składnik przepisu — nazwą i ilością, tak jak zapisał go autor przepisu.

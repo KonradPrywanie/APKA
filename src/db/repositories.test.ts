@@ -1605,6 +1605,28 @@ describe('shoppingRepo', () => {
     expect(after?.items.find((i) => i.unit === 'g')?.checked).toBe(false)
   })
 
+  it('KRYTYCZNE: rebuildIfExists nie TWORZY listy, której nie było', async () => {
+    /**
+     * Tą drogą idą zmiany jadłospisu (usunięcie posiłku, podmiana, zapis
+     * profilu). Gdyby budowała listę od zera, edycja dnia zakładałaby listę
+     * zakupów komuś, kto nigdy o nią nie poprosił — i pojawiłaby się na ekranie
+     * jako rzecz do odhaczania.
+     */
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+
+    expect(await shoppingRepo.forWeek(START)).toBeUndefined()
+    expect(await shoppingRepo.rebuildIfExists(START)).toBeUndefined()
+    expect(await shoppingRepo.forWeek(START)).toBeUndefined()
+
+    // Gdy lista istnieje, przebudowuje TĘ SAMĄ (to samo id, zachowane odhaczenia).
+    const built = await shoppingRepo.build(START)
+    await shoppingRepo.toggleItem(built.id, built.items[0]!, true)
+    const rebuilt = await shoppingRepo.rebuildIfExists(START)
+    expect(rebuilt?.id).toBe(built.id)
+    expect(rebuilt?.items.find((i) => i.name === built.items[0]!.name)?.checked).toBe(true)
+  })
+
   it('odznaczenie wszystkiego czyści stan', async () => {
     const profile = await seedProfile()
     await dietRepo.generateWeek(profile, START, TARGETS)

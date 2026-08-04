@@ -133,6 +133,8 @@ export const MEAL_SLOT_LABELS: Record<MealSlot, string> = {
   afternoon: 'Posiłek po pracy',
   snack: 'Słodka przekąska',
   dinner: 'Kolacja',
+  // Wpis poza porządkiem dnia — patrz `MealSlot` w `domain/types.ts`.
+  other: 'Poza planem',
 }
 
 export const SESSION_TYPE_LABELS: Record<SessionType, string> = {

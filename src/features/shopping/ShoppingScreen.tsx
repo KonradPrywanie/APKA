@@ -260,21 +260,36 @@ function BuildButton({
   ghost?: boolean
 }) {
   const [busy, setBusy] = useState(false)
+  // Nieudane budowanie listy było wcześniej niewidoczne: przycisk wracał do
+  // napisu i nic się nie pojawiało. Przy pustym ekranie wyglądało to jak brak
+  // jadłospisu, a nie jak błąd zapisu.
+  const [error, setError] = useState<string | null>(null)
+
   return (
-    <Button
-      variant={ghost ? 'ghost' : 'primary'}
-      className="w-full"
-      disabled={busy}
-      onClick={async () => {
-        setBusy(true)
-        try {
-          await shoppingRepo.build(weekStart)
-        } finally {
-          setBusy(false)
-        }
-      }}
-    >
-      {busy ? 'Budowanie…' : label}
-    </Button>
+    <div className="grid gap-2">
+      <Button
+        variant={ghost ? 'ghost' : 'primary'}
+        className="w-full"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true)
+          setError(null)
+          try {
+            await shoppingRepo.build(weekStart)
+          } catch (cause) {
+            setError(
+              cause instanceof Error
+                ? `Nie udało się zbudować listy: ${cause.message}`
+                : 'Nie udało się zbudować listy.',
+            )
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        {busy ? 'Budowanie…' : label}
+      </Button>
+      {error && <Callout tone="warn">{error}</Callout>}
+    </div>
   )
 }

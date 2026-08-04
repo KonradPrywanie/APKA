@@ -63,7 +63,3 @@ export function shortDate(isoDate: string): string {
   const [, month, day] = isoDate.split('-')
   return `${Number(day)}.${month}`
 }
-
-export function formatThousands(value: number): string {
-  return value.toLocaleString('pl-PL')
-}

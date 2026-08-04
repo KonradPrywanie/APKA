@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { Profile } from '@/domain/types'
 import { todayIso } from '@/domain/dates'

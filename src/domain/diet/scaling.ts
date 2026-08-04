@@ -12,8 +12,6 @@ export interface ScaledMeal {
   prepMinutes: number
 }
 
-export const EMPTY_MACROS: Macros = { kcal: 0, proteinG: 0, fatG: 0, carbsG: 0 }
-
 /**
  * Krok zaokrąglania ilości po przeskalowaniu porcji.
  *

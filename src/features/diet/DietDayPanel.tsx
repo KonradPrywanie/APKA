@@ -65,7 +65,14 @@ export function DietDayPanel({
 
   if (!data) return <Spinner />
 
-  const snackLog = data.logs.find((log) => log.slot === 'snack' && log.source === 'manual')
+  /**
+   * WSZYSTKIE wpisy przekąski, nie pierwszy z nich.
+   *
+   * Wcześniej karta pokazywała `find(...)` — jeden wpis. Drugi batonik tego
+   * samego dnia był niewidoczny, choć wchodził do bilansu: „pozostało dziś"
+   * spadało, a na ekranie nie było czego z tym powiązać.
+   */
+  const snackLogs = data.logs.filter((log) => log.slot === 'snack' && log.source === 'manual')
 
   /**
    * Karta „ułóż jadłospis" tylko wtedy, gdy tygodnia NIE MA.
@@ -104,14 +111,25 @@ export function DietDayPanel({
    */
   const manualBySlot = new Map<MealSlot, typeof data.logs>()
   for (const log of data.logs) {
-    if (log.source !== 'manual' || log.slot === 'snack') continue
+    if (log.source !== 'manual') continue
+    if (log.slot === 'snack' || log.slot === 'other') continue
     if (bySlot.has(log.slot)) continue
     const bucket = manualBySlot.get(log.slot)
     if (bucket) bucket.push(log)
     else manualBySlot.set(log.slot, [log])
   }
+  /**
+   * „Poza planem": wpisy bez przypisanej pory dnia (`other`) i te, które trafiły
+   * do slotu mającego zaplanowany posiłek — bo wtedy naprawdę są obok planu.
+   *
+   * Żaden wpis nie może wypaść ze WSZYSTKICH miejsc: każdy liczy się do
+   * dziennego bilansu, więc musi być gdzie go zobaczyć i skąd go usunąć.
+   */
   const offPlanLogs = data.logs.filter(
-    (log) => log.source === 'manual' && log.slot !== 'snack' && bySlot.has(log.slot),
+    (log) =>
+      log.source === 'manual' &&
+      log.slot !== 'snack' &&
+      (log.slot === 'other' || bySlot.has(log.slot)),
   )
 
   /**
@@ -173,12 +191,7 @@ export function DietDayPanel({
            */
           if (slot === 'snack') {
             return (
-              <SweetSnackCard
-                key="snack"
-                log={snackLog}
-                onOpen={() => setSnackOpen(true)}
-                onRemove={() => (snackLog ? mealLogRepo.softDelete(snackLog.id) : undefined)}
-              />
+              <SweetSnackCard key="snack" logs={snackLogs} onOpen={() => setSnackOpen(true)} />
             )
           }
 
@@ -268,14 +281,15 @@ export function DietDayPanel({
  * zjedzone.
  */
 function SweetSnackCard({
-  log,
+  logs,
   onOpen,
-  onRemove,
 }: {
-  log: { id: string; label?: string; macros: Macros } | undefined
+  /** WSZYSTKIE wpisy przekąski z tego dnia, nie pierwszy z nich. */
+  logs: readonly { id: string; label?: string; macros: Macros }[]
   onOpen: () => void
-  onRemove: () => void
 }) {
+  const kcal = logs.reduce((sum, log) => sum + log.macros.kcal, 0)
+
   return (
     <Card>
       <div className="flex items-start justify-between gap-3">
@@ -283,21 +297,37 @@ function SweetSnackCard({
           <p className="text-xs tracking-wide text-[var(--color-text-dim)] uppercase">
             {MEAL_SLOT_LABELS.snack}
           </p>
-          <p className="mt-0.5 font-medium">{log?.label ?? 'Do wpisania'}</p>
-          <p className="mt-0.5 text-sm text-[var(--color-text-dim)]">
-            {log
-              ? `${log.macros.kcal} kcal`
-              : `budżet ${SWEET_SNACK.kcal} kcal — odłożony z celu dziennego`}
-          </p>
+          <p className="mt-0.5 font-medium">{logs.length > 0 ? `${kcal} kcal` : 'Do wpisania'}</p>
+          {logs.length === 0 && (
+            <p className="mt-0.5 text-sm text-[var(--color-text-dim)]">
+              budżet {SWEET_SNACK.kcal} kcal — odłożony z celu dziennego
+            </p>
+          )}
         </div>
-        {log ? (
-          <Button variant="ghost" onClick={onRemove}>
-            Usuń
-          </Button>
-        ) : (
-          <Button onClick={onOpen}>Wpisz</Button>
-        )}
+        <Button variant={logs.length > 0 ? 'ghost' : 'primary'} onClick={onOpen}>
+          {logs.length > 0 ? 'Dopisz' : 'Wpisz'}
+        </Button>
       </div>
+
+      {logs.length > 0 && (
+        <ul className="mt-2 grid gap-1 text-sm">
+          {logs.map((log) => (
+            <li key={log.id} className="flex items-center justify-between gap-3">
+              <span>{log.label ?? 'Bez nazwy'}</span>
+              <span className="flex shrink-0 items-center gap-3 text-[var(--color-text-dim)]">
+                {log.macros.kcal} kcal
+                <button
+                  type="button"
+                  onClick={() => mealLogRepo.softDelete(log.id)}
+                  className="text-[var(--color-danger)]"
+                >
+                  usuń
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </Card>
   )
 }
@@ -639,7 +669,9 @@ const EMPTY_MANUAL = { label: '', kcal: null, proteinG: null, fatG: null, carbsG
 function ManualLogSheet({
   open,
   date,
-  slot = 'snack',
+  // Domyślnie POZA planem, nie w przekąsce: „zjadłem coś innego" nie jest
+  // słodką przekąską. Patrz `MealSlot` w `domain/types.ts`.
+  slot = 'other',
   title = 'Zjadłem coś innego',
   intro = 'Makra są opcjonalne, kalorie nie. Bez zalogowanych odstępstw dzienny bilans kłamie, a realnego wydatku nie da się policzyć.',
   preset,

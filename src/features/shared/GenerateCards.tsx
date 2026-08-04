@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import type { Macros, Profile } from '@/domain/types'
 import { DEFAULT_PLAN_WEEKS, type PlanTimeline } from '@/domain/training/planGenerator'
 import {

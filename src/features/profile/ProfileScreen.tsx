@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import type { Profile } from '@/domain/types'
 import { BMI_CATEGORY_LABELS_PL } from '@/domain/calc/bmi'
 import { ageFromBirthYear } from '@/domain/calc/bmr'

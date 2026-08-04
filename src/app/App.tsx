@@ -1,5 +1,5 @@
 import { Suspense, lazy } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { profileRepo } from '@/db/repositories'
 import { Spinner } from '@/components/ui'

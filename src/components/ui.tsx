@@ -367,12 +367,21 @@ export function Checkbox({
   hint?: ReactNode
 }) {
   return (
+    /**
+     * `role="checkbox"` i `aria-checked` są tu konieczne, nie kosmetyczne.
+     * Bez nich czytnik ekranu ogłasza „przycisk, Marchew 480 g" i nie mówi,
+     * czy pozycja jest już kupiona — a to jedyna informacja, po którą sięga się
+     * na tej liście. Nazwę bierze z treści etykiety, która jest w środku.
+     */
     <button
       type="button"
+      role="checkbox"
+      aria-checked={checked}
       onClick={() => onChange(!checked)}
       className="flex min-h-11 w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--color-surface-2)]"
     >
       <span
+        aria-hidden="true"
         className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-2 text-sm ${
           checked
             ? 'border-[var(--color-accent)] bg-[var(--color-accent-strong)] text-[#04141f]'

@@ -1,4 +1,4 @@
-import type { PlannedSession, RunPayload, StrengthPayload, SwimPayload, Unit } from '@/domain/types'
+import type { PlannedSession, StrengthPayload, SwimPayload, Unit } from '@/domain/types'
 import { breadSlices } from '@/domain/shopping/canonical'
 import { SESSION_TYPE_LABELS } from './labels'
 
@@ -74,18 +74,6 @@ export function sessionSummary(session: PlannedSession): string {
     case 'rest':
       return payload.note ?? 'Dzień wolny'
   }
-}
-
-export function runPayloadOf(session: PlannedSession): RunPayload | null {
-  return session.payload.kind === 'run' ? session.payload : null
-}
-
-export function strengthPayloadOf(session: PlannedSession): StrengthPayload | null {
-  return session.payload.kind === 'strength' ? session.payload : null
-}
-
-export function swimPayloadOf(session: PlannedSession): SwimPayload | null {
-  return session.payload.kind === 'swim' ? session.payload : null
 }
 
 /** Liczba z polskim przecinkiem, bez zbędnych zer. */

@@ -161,6 +161,15 @@ src/
     jest opisany w interfejsie. Przy stylu diety wymagamy dowodu roślinności:
     wątpliwy przepis zostaje wszystkożerny.
 
+24. **Każdy nieudany zapis musi to POWIEDZIEĆ.** `try/finally` bez `catch`
+    zamienia awarię w ciszę, a cisza w tej aplikacji wygląda jak sukces —
+    użytkowniczka wychodzi z siłowni przekonana, że trening jest w historii.
+    Wzór: lokalny `error` w stanie + `Callout tone="warn"` przy przycisku.
+25. **Granica błędu (`app/ErrorBoundary.tsx`) jest częścią umowy z użytkownikiem.**
+    Dane są tylko w przeglądarce, więc biały ekran czyta się jak ich utrata.
+    Ekran awaryjny mówi wprost, że dane są całe, pokazuje treść błędu i daje
+    wyjście.
+
 ## Świadome ograniczenia PWA
 
 - **Powiadomienia z harmonogramem są niewykonalne bez serwera.** `Notification Triggers API`

@@ -37,16 +37,3 @@ export function rngFromSeed(seed: string): () => number {
 export function randomInt(rng: () => number, max: number): number {
   return Math.floor(rng() * max)
 }
-
-/** Fisher-Yates na kopii — nie modyfikuje wejścia. */
-export function shuffled<T>(items: readonly T[], rng: () => number): T[] {
-  const out = [...items]
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = randomInt(rng, i + 1)
-    const a = out[i] as T
-    const b = out[j] as T
-    out[i] = b
-    out[j] = a
-  }
-  return out
-}

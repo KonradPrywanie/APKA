@@ -86,10 +86,6 @@ export const DIET_CATALOG: DietCatalog = { recipes: ALLOWED_RECIPES }
 export { RECIPES, RECIPES_BY_ID, WARMUP, WORKOUTS, WORKOUT_A, WORKOUT_B, TEMPO_LEGEND }
 export { WORKOUT_EXERCISES_BY_ID }
 
-export function recipeName(recipeId: string): string {
-  return RECIPES_BY_ID.get(recipeId)?.name ?? recipeId
-}
-
 export function exerciseName(exerciseId: string): string {
   return WORKOUT_EXERCISES_BY_ID.get(exerciseId)?.name ?? exerciseId
 }

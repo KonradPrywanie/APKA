@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { PlannedSession, SessionStatus, SetLog } from '@/domain/types'
 import { applyWeekProgression, planRepo, type ProgressionSummary } from '@/db/planRepo'
@@ -309,6 +309,15 @@ function StrengthForm({ session }: { session: PlannedSession }) {
   const navigate = useNavigate()
   const [draft, setDraft] = useState<StrengthDraft>({})
   const [busy, setBusy] = useState(false)
+  /**
+   * Błąd zapisu MUSI być widoczny.
+   *
+   * Wcześniej `try/finally` bez `catch` zjadał wyjątek: przy nieudanym zapisie
+   * (pełny magazyn, zablokowana baza) przycisk przestawał się kręcić, ekran
+   * zostawał ten sam i nic nie mówiło, że trening się nie zapisał. Człowiek
+   * wychodzi z siłowni przekonany, że ma go w historii.
+   */
+  const [error, setError] = useState<string | null>(null)
 
   /**
    * Prefill z planu: powtórzenia i ciężar takie, jak zaplanowane.
@@ -363,6 +372,7 @@ function StrengthForm({ session }: { session: PlannedSession }) {
 
   async function save(status: SessionStatus) {
     setBusy(true)
+    setError(null)
     try {
       const setLogs: Omit<SetLog, 'id' | 'sessionLogId' | 'createdAt' | 'updatedAt' | 'deletedAt'>[] =
         []
@@ -397,6 +407,12 @@ function StrengthForm({ session }: { session: PlannedSession }) {
       // co właśnie zostało zapisane.
       await applyWeekProgression(session.planId, session.weekIndex + 1)
       navigate('/')
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? `Nie udało się zapisać treningu: ${cause.message}`
+          : 'Nie udało się zapisać treningu.',
+      )
     } finally {
       setBusy(false)
     }
@@ -496,6 +512,8 @@ function StrengthForm({ session }: { session: PlannedSession }) {
         )
       })}
 
+      {error && <Callout tone="warn">{error}</Callout>}
+
       <SaveButtons busy={busy} onSave={save} />
     </>
   )
@@ -519,9 +537,11 @@ function CardioForm({ session }: { session: PlannedSession }) {
   )
   const [avgHr, setAvgHr] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   async function save(status: SessionStatus) {
     setBusy(true)
+    setError(null)
     try {
       const durationSec = (durationMin ?? 0) * 60
       if (status === 'skipped' || !distanceM) {
@@ -548,6 +568,13 @@ function CardioForm({ session }: { session: PlannedSession }) {
         )
       }
       navigate('/')
+    } catch (cause) {
+      // Tak samo jak w formularzu siłowym: cichy wyjątek wygląda jak zapis.
+      setError(
+        cause instanceof Error
+          ? `Nie udało się zapisać sesji: ${cause.message}`
+          : 'Nie udało się zapisać sesji.',
+      )
     } finally {
       setBusy(false)
     }
@@ -604,6 +631,8 @@ function CardioForm({ session }: { session: PlannedSession }) {
           </div>
         </div>
       </Card>
+
+      {error && <Callout tone="warn">{error}</Callout>}
 
       <SaveButtons busy={busy} onSave={save} />
     </>

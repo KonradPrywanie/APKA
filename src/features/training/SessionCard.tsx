@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { Link } from 'react-router'
 import type { PlannedSession, SessionLog, SessionStatus } from '@/domain/types'
 import { sessionLogRepo } from '@/db/repositories'
 import { SESSION_TYPE_LABELS, WEEKDAY_LABELS } from '@/lib/labels'

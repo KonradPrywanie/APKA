@@ -81,6 +81,14 @@ export function ProfileEditSheet({
 }) {
   const [draft, setDraft] = useState(() => toDraft(profile))
   const [busy, setBusy] = useState(false)
+  /**
+   * Błąd zapisu, w odróżnieniu od błędów walidacji.
+   *
+   * `resyncPlan` potrafi rzucić `MissingPlanInputsError`, a zapis do IndexedDB
+   * może się nie udać. Wcześniej `try/finally` bez `catch` zjadał to po cichu:
+   * arkusz zostawał otwarty, nic się nie działo i nie było jak zgadnąć dlaczego.
+   */
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   function patch(update: Partial<ReturnType<typeof toDraft>>) {
     setDraft((d) => ({ ...d, ...update }))
@@ -109,6 +117,7 @@ export function ProfileEditSheet({
   async function save() {
     if (errors.length > 0) return
     setBusy(true)
+    setSaveError(null)
     try {
       const planStale = affectsPlan(profile, draft)
       const dietStale = affectsDiet(profile, draft)
@@ -173,11 +182,19 @@ export function ProfileEditSheet({
         const diet = await dietRepo.resyncFromDate(updated, today, targets)
         result.diet = diet
         // Jadłospis się zmienił, więc listy zakupów przestały mu odpowiadać.
-        for (const week of diet.affectedWeeks) await shoppingRepo.build(week)
+        // `rebuildIfExists`, nie `build`: zmiana profilu nie ma prawa TWORZYĆ
+        // listy zakupów na tygodnie, dla których nikt jej nie zbudował.
+        for (const week of diet.affectedWeeks) await shoppingRepo.rebuildIfExists(week)
       }
 
       onSaved(result)
       onClose()
+    } catch (cause) {
+      setSaveError(
+        cause instanceof Error
+          ? `Nie udało się zapisać profilu: ${cause.message}`
+          : 'Nie udało się zapisać profilu.',
+      )
     } finally {
       setBusy(false)
     }
@@ -465,6 +482,8 @@ export function ProfileEditSheet({
             placeholder="automatycznie"
           />
         </Field>
+
+        {saveError && <Callout tone="warn">{saveError}</Callout>}
 
         {errors.length > 0 && (
           <Callout tone="warn" title="Popraw dane">

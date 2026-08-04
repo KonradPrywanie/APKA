@@ -3,7 +3,6 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { Profile } from '@/domain/types'
 import {
   addDays,
-  diffDays,
   isoWeekday,
   startOfWeek,
   todayIso,
@@ -115,9 +114,4 @@ function weekLabel(offset: number): string {
   if (offset === -1) return 'poprzedni tydzień'
   const weeks = Math.abs(offset)
   return offset > 0 ? `za ${weeks} tyg.` : `${weeks} tyg. temu`
-}
-
-/** Ile dni od dziś do podanej daty — do oznaczania przeszłości w UI. */
-export function daysFromToday(date: string, today = todayIso()): number {
-  return diffDays(today, date)
 }

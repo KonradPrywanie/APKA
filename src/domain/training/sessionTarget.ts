@@ -48,12 +48,3 @@ export function derivedWeeklySessions(
 ): number {
   return TARGETS[experience][activityLevel]
 }
-
-/** Wyjaśnienie dla użytkowniczki, skąd wzięła się ta liczba. */
-export function weeklySessionsExplanation(
-  activityLevel: ActivityLevel,
-  experience: Experience,
-): string {
-  const count = derivedWeeklySessions(activityLevel, experience)
-  return `${count} sesje w tygodniu — wyliczone z poziomu aktywności i doświadczenia.`
-}

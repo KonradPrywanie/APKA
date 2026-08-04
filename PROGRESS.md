@@ -10,7 +10,7 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **581/581 testów** w 14 plikach |
+| `npm test` | ✅ **588/588 testów** w 15 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
 | `npm run build` | ✅ 631 kB JS (188 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
@@ -18,8 +18,84 @@
 | Paleta wykresów | ✅ zwalidowana narzędziem względem tła `#1a2337` |
 | **Przejście przez aplikację w przeglądarce** | ✅ **pierwsze w historii projektu** — patrz niżej |
 
-Rozkład testów: `domain/` 291 · `db/` 152 · `lib/` 50 · renderowanie UI 58.
+Rozkład testów: `domain/` 291 · `db/` 153 · `lib/` 50 · renderowanie UI 64 (z granicą błędu).
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Przegląd techniczny 2026-07-30 (sesja piętnasta)
+
+Przejście po całym projekcie: typy, testy, build, `npm audit`, martwy kod,
+obsługa błędów, dostępność, konsola przeglądarki na każdym ekranie.
+
+### Naprawione
+
+- [x] **Dwie luki wysokiej wagi w zależnościach produkcyjnych.** `react-router`
+      7.12–8.2 ma podatność (obejście CSRF w trybie RSC), a `react-router-dom`
+      skończył się na 7.x — łatka jest tylko w `react-router@8`. Migracja: jeden
+      pakiet mniej i zmiana ścieżki importu w 12 plikach (API `BrowserRouter`,
+      `Routes`, `Route`, `Navigate`, `Link`, `NavLink`, `useNavigate`,
+      `useParams` bez zmian). `npm audit`: 0 luk.
+      Uczciwie: sama podatność tej aplikacji nie dotyczy — dotyczy trybu RSC,
+      czyli serwera, a to statyczne SPA bez backendu. Zrobione i tak, bo
+      publiczne repo z alertem Dependabota to koszt bez pożytku.
+- [x] **Brak granicy błędu — każdy wyjątek w renderowaniu dawał biały ekran.**
+      W aplikacji local-first to nie kosmetyka: biała strona wygląda jak utrata
+      wszystkich danych i nie mówi, gdzie po nie sięgnąć. `ErrorBoundary` pokazuje
+      wprost, że dane są całe, treść błędu do przekazania dalej i dwa wyjścia
+      (ekran główny, restart) oraz przypomnienie o kopii zapasowej.
+- [x] **Wpisy „Zjadłem coś innego" udawały słodką przekąskę.** Formularz nie miał
+      innego slotu niż `snack`, więc pizza pokazywała się w karcie przekąski,
+      a DRUGI wpis tego dnia BYŁ NIEWIDOCZNY, choć odejmował kalorie od dnia —
+      „pozostało dziś" spadało bez pozycji, przy której to widać. Doszedł slot
+      `other` („Poza planem"), a karta przekąski pokazuje teraz wszystkie wpisy
+      z sumą, nie pierwszy z nich.
+- [x] **Ciche błędy zapisu.** `try/finally` bez `catch` zjadał wyjątki w miejscach,
+      gdzie milczenie wygląda jak sukces: zapis treningu (siłowego i cardio),
+      zapis profilu (`resyncPlan` umie rzucić `MissingPlanInputsError`)
+      i budowanie listy zakupów. Teraz każdy z nich pokazuje komunikat.
+- [x] **Lista zakupów tworzona za plecami użytkowniczki.** Zapis profilu wołał
+      `shoppingRepo.build` dla każdego dotkniętego tygodnia, więc zakładał listy
+      tygodniom, dla których nikt ich nie budował. Zmienione na `rebuildIfExists`.
+- [x] **Pozycje listy zakupów nie były checkboxami dla czytnika ekranu** — brak
+      `role="checkbox"` i `aria-checked` znaczył, że komunikat brzmiał „przycisk,
+      Marchew 480 g", bez informacji, czy pozycja jest kupiona.
+- [x] **Martwy kod:** `features/dashboard/Dashboard.tsx` (200 linii nieużywanego
+      ekranu z NIEAKTUALNĄ logiką celów — dokładnie tą, którą `useTargets` opisuje
+      jako błędną), plus `daysFromToday`, `recipeName`, `runPayloadOf`,
+      `strengthPayloadOf`, `swimPayloadOf`, `weeklySessionsExplanation`,
+      `shuffled`, `formatThousands`, `EMPTY_MACROS`.
+
+Czyste: brak `console.log`, `TODO`, `@ts-ignore` i `any` w kodzie produkcyjnym;
+konsola przeglądarki bez ostrzeżeń na wszystkich sześciu ekranach; `tsc --force`
+i 588 testów bez błędów; build 4,5 s.
+
+### Propozycje na dalej (nie zrobione)
+
+1. **ESLint + `eslint-plugin-react-hooks`.** Projektu nie pilnuje żaden linter,
+   a to jedyne narzędzie, które łapie klasę błędów naprawianą w tej sesji:
+   brakującą zależność efektu (błąd z prefillem serii po podmianie ćwiczenia)
+   i pływające promisy w handlerach (ciche błędy zapisu). Sam `tsc` ich nie widzi.
+2. **Jedno miejsce na „akcję z błędem".** Po tej sesji cztery ekrany mają ten sam
+   ręcznie powtórzony wzór `busy` + `error` + `Callout`. Mały hook (`useAction`)
+   usunąłby powtórzenie i sprawiłby, że NOWY przycisk domyślnie pokazuje błąd,
+   zamiast go gubić.
+3. **Kopia zapasowa z przypomnieniem.** Eksport JSON istnieje, ale nikt o nim nie
+   pamięta. Data ostatniej kopii w profilu i delikatne przypomnienie po np. 30
+   dniach zamieniłyby zabezpieczenie z „jest w menu" na „działa".
+4. **Test wydajności solvera.** Cały tydzień liczy się dziś ~1,5 s na maszynie
+   deweloperskiej; na telefonie będzie kilka razy dłużej i nikt tego nie mierzy.
+   Jeden test progowy (np. „tydzień < 5 s") wystarczy, by regresja nie przeszła.
+5. **Aktualizacja aplikacji bez zgadywania.** Service worker działa w trybie
+   `autoUpdate`, więc nowa wersja wchodzi po cichu przy kolejnym otwarciu.
+   Komunikat „jest nowa wersja — odśwież" byłby uczciwszy niż zmiana ekranu
+   w trakcie pracy.
+6. **Zdjęcia posiłków albo skan kodu kreskowego** dla wpisów poza planem —
+   najczęstszy powód porzucania dzienników jedzenia to koszt wpisywania.
+7. **Historia zmian masy odniesienia.** Dziś profil trzyma jedną wartość, więc po
+   jej zmianie nie da się odtworzyć, na jakim celu opierał się jadłospis z lutego.
+8. **Uzupełnienie linków wideo materiałami trenera** — kolumna w arkuszu jest
+   przygotowana, a jego materiały wygrywają z moimi (patrz zasada 21 w README).
 
 ---
 
@@ -990,6 +1066,10 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Brak materiału → „Szukaj wideo", nie podstawienie podobnego | wznosy bokiem to nie Y-Raise, a przy tym ćwiczeniu liczy się kąt ramion |
 | 2026-07-30 | Przypomnienia przez plik `.ics`, nie przez powiadomienia PWA | bez serwera aplikacja nie obudzi się w sobotę o 9:00; kalendarz telefonu robi to niezawodnie |
 | 2026-07-30 | Jedno wydarzenie z `RRULE` zamiast 12 wpisów | jedna pozycja do skasowania w kalendarzu zamiast dwunastu |
+| 2026-07-30 | `react-router-dom` → `react-router@8` | łatka podatności jest tylko w 8.x, a `react-router-dom` skończył się na 7.x |
+| 2026-07-30 | Granica błędu na zewnątrz routera | biały ekran w aplikacji local-first wygląda jak utrata danych, nie jak błąd jednego ekranu |
+| 2026-07-30 | Osobny slot `other` na wpisy poza planem | drugi wpis dnia był niewidoczny, choć odejmował kalorie — bilans bez pozycji do wytłumaczenia |
+| 2026-07-30 | Każdy nieudany zapis mówi, że się nie udał | `try/finally` bez `catch` sprawiał, że nieudany zapis treningu wyglądał jak zapisany |
 | 2026-07-30 | „Usuń" tylko przy posiłku niezjedzonym | log jest nienaruszalny: skasowany plan zostawiłby kalorie bez pozycji, przy której je widać |
 | 2026-07-30 | Lista zakupów przebudowuje się sama, ale tylko gdy istnieje | ma odpowiadać jadłospisowi bez proszenia; tworzenie jej przy okazji edycji byłoby zrobieniem czegoś, o co nikt nie prosił |
 | 2026-07-30 | Pusty slot dostaje kartę z „Wstaw z bazy" | bez drogi powrotnej usunięcie posiłku byłoby nieodwracalne inaczej niż przez regenerację całego tygodnia |

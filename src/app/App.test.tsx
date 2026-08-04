@@ -11,7 +11,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { configure } from '@testing-library/dom'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter } from 'react-router'
 import type { Profile, StrengthPayload } from '@/domain/types'
 import { macros } from '@/domain/calc/macros'
 import { dishCategory, DISH_CATEGORY_LABELS } from '@/domain/diet/category'
@@ -658,6 +658,50 @@ describe('ekran Dieta', () => {
     })
   })
 
+  it('KRYTYCZNE: wpis „zjadłem coś innego" nie udaje słodkiej przekąski', async () => {
+    /**
+     * Formularz nie miał innego slotu niż `snack`, więc pizza pokazywała się
+     * w karcie „Słodka przekąska", a DRUGI wpis tego dnia był niewidoczny —
+     * choć liczył się do bilansu. Teraz takie wpisy mają slot `other`
+     * i sekcję „Poza planem".
+     */
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, startOfWeek(todayIso()), TARGETS)
+    await mealLogRepo.logManual(todayIso(), 'other', 'Pizza u siostry', {
+      kcal: 900,
+      proteinG: 30,
+      fatG: 40,
+      carbsG: 90,
+    })
+
+    renderAt('/dieta')
+    await screen.findByText('Pozostało dziś')
+
+    // Wpis jest w „Poza planem", a karta przekąski nadal czeka na wpisanie.
+    expect(screen.getByText('Poza planem')).toBeDefined()
+    expect(screen.getByText('Pizza u siostry')).toBeDefined()
+    expect(screen.getByText('Do wpisania')).toBeDefined()
+    // I liczy się do dnia — inaczej bilans by kłamał.
+    expect(screen.getByText(/^900 \/ /)).toBeDefined()
+  })
+
+  it('KRYTYCZNE: każdy wpis przekąski jest widoczny, nie tylko pierwszy', async () => {
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, startOfWeek(todayIso()), TARGETS)
+    const macros = { proteinG: 0, fatG: 0, carbsG: 0 }
+    await mealLogRepo.logManual(todayIso(), 'snack', 'Batonik', { kcal: 150, ...macros })
+    await mealLogRepo.logManual(todayIso(), 'snack', 'Lody', { kcal: 220, ...macros })
+
+    renderAt('/dieta')
+    await screen.findByText('Pozostało dziś')
+
+    // Oba wpisy na ekranie i suma w nagłówku karty — wcześniej `find` pokazywał
+    // pierwszy, a drugi znikał, mimo że odejmował kalorie od dnia.
+    expect(screen.getByText('Batonik')).toBeDefined()
+    expect(screen.getByText('Lody')).toBeDefined()
+    expect(screen.getByText('370 kcal')).toBeDefined()
+  })
+
   it('zjedzony posiłek nie ma przycisku usuwania', async () => {
     // Log jest nienaruszalny i wlicza się do bilansu — najpierw „Cofnij".
     const profile = await seedProfile()
@@ -678,6 +722,30 @@ describe('ekran Zakupy', () => {
     await seedProfile()
     renderAt('/zakupy')
     expect(await screen.findByText('Brak jadłospisu na ten tydzień')).toBeDefined()
+  })
+
+  it('pozycje listy są checkboxami, nie samymi przyciskami', async () => {
+    /**
+     * Bez `role="checkbox"` i `aria-checked` czytnik ekranu ogłasza „przycisk,
+     * Marchew 480 g" i nie mówi, czy pozycja jest już kupiona — a to jedyna
+     * informacja, po którą sięga się na tej liście.
+     */
+    const profile = await seedProfile()
+    const weekStart = startOfWeek(todayIso())
+    await dietRepo.generateWeek(profile, weekStart, TARGETS)
+    const list = await shoppingRepo.build(weekStart)
+
+    renderAt('/zakupy')
+    await screen.findByText('Lista zakupów')
+
+    const boxes = screen.getAllByRole('checkbox')
+    expect(boxes).toHaveLength(list.items.length)
+    expect(boxes.every((box) => box.getAttribute('aria-checked') === 'false')).toBe(true)
+
+    fireEvent.click(boxes[0] as HTMLElement)
+    await waitFor(() => {
+      expect(screen.getAllByRole('checkbox')[0]?.getAttribute('aria-checked')).toBe('true')
+    })
   })
 
   it('pokazuje pozycje pogrupowane po działach', async () => {
