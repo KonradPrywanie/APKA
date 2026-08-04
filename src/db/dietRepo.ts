@@ -9,7 +9,7 @@ import {
 } from '@/domain/diet/solver'
 import { plannedMealTargets } from '@/domain/diet/sweetSnack'
 import type { ScaledMeal } from '@/domain/diet/scaling'
-import { addDays, diffDays, startOfWeek } from '@/domain/dates'
+import { diffDays, startOfWeek } from '@/domain/dates'
 import { DIET_CATALOG } from '@/lib/catalog'
 import { alive, db, newId, stamp } from './db'
 
@@ -24,6 +24,17 @@ import { alive, db, newId, stamp } from './db'
  * każdy odejmował ją sam, pierwszy zapomniany wywołujący dałby jadłospis
  * o 100 kcal za duży i nikt by tego nie zauważył.
  */
+
+/**
+ * Ile tygodni wstecz i w przód patrzymy, żeby nie powtórzyć dania.
+ *
+ * Cztery, czyli miesiąc. Baza ma 50 przepisów na slot, a tydzień zużywa 7
+ * (obiad przy gotowaniu na zapas: 4), więc miesiąc historii zabiera najwyżej
+ * 28 z 50 — zostaje z czego wybierać. Dłuższe okno wyczerpałoby bazę i wpadło
+ * w awaryjny powrót do pełnej listy, czyli w to samo, co chcemy naprawić;
+ * krótsze przywraca danie, gdy jeszcze się nie znudziło.
+ */
+export const DIET_HISTORY_WEEKS = 4
 
 export interface GenerateWeekResult {
   weekStart: IsoDate
@@ -97,6 +108,55 @@ export const dietRepo = {
   },
 
   /**
+   * Przepisy, których świeżo ułożony tydzień ma unikać.
+   *
+   * Trzy źródła i każde z osobnego powodu:
+   *
+   *  1. **Sąsiednie tygodnie, ±`DIET_HISTORY_WEEKS`.** Wcześniej historia sięgała
+   *     JEDNEGO tygodnia wstecz i to był błąd, który użytkowniczka zgłosiła jako
+   *     „ciągle to samo na obiad": tydzień 3 nie wiedział o tygodniu 1, więc
+   *     wracał do jego optimum. Przez cztery tygodnie wychodziło OSIEM różnych
+   *     obiadów na 28 dni, każdy po cztery razy — dwa tygodnie w kółko.
+   *     Patrzymy też w PRZÓD, bo tygodnie da się generować w dowolnej kolejności
+   *     i tydzień wcześniejszy równie dobrze może powtarzać późniejszy.
+   *  2. **Poprzednie podejścia do TEGO tygodnia** (wpisy miękko usunięte).
+   *     Bez tego ponowne kliknięcie „wygeneruj" dawało identyczny jadłospis:
+   *     solver dostaje to samo zadanie i wraca do tego samego minimum, a ziarno
+   *     zmienia tylko punkty startowe spadku współrzędnych, nie wynik. Kto
+   *     generuje drugi raz, robi to właśnie dlatego, że nie chce tego samego.
+   *  3. Nic więcej — po `DIET_HISTORY_WEEKS` danie może wrócić i to jest
+   *     zamierzone. Baza ma 50 przepisów na slot; wykluczanie wszystkiego
+   *     na zawsze skończyłoby się pustą listą i awaryjnym powrotem do pełnej.
+   */
+  async recentRecipeIds(weekStart: IsoDate): Promise<string[]> {
+    const start = startOfWeek(weekStart)
+    const rows = await db.plannedMeals.toArray()
+    const window = DIET_HISTORY_WEEKS * 7
+
+    const ids = new Set<string>()
+    for (const meal of rows) {
+      const mealWeek = startOfWeek(meal.date)
+      if (mealWeek === start) {
+        /**
+         * Ten tydzień: liczy się WSZYSTKO, co już w nim stoi — i żywe, i miękko
+         * usunięte.
+         *
+         * „Żywe" jest tu istotne i łatwo je przegapić: `generateWeek` czyta
+         * historię PRZED skasowaniem starego jadłospisu, więc poprzednie
+         * podejście jest w tym momencie jeszcze żywe. Przy warunku „tylko
+         * usunięte" pierwsze ponowne generowanie nie widziało niczego i zwracało
+         * ten sam tydzień, tylko inaczej poukładany.
+         */
+        ids.add(meal.recipeId)
+        continue
+      }
+      if (meal.deletedAt) continue
+      if (Math.abs(diffDays(start, mealWeek)) <= window) ids.add(meal.recipeId)
+    }
+    return [...ids]
+  },
+
+  /**
    * Generuje i zapisuje jadłospis na tydzień.
    *
    * Istniejące posiłki w tym zakresie dat są usuwane miękko, nie nadpisywane —
@@ -114,16 +174,13 @@ export const dietRepo = {
     targets: Macros,
   ): Promise<GenerateWeekResult> {
     const start = startOfWeek(weekStart)
-    // Jadłospis poprzedniego tygodnia wchodzi jako historia, żeby drugi tydzień
-    // nie był kopią pierwszego — dla solvera to identyczne zadanie.
-    const previousWeek = await dietRepo.mealsForWeek(addDays(start, -7))
     const week = solveWeek({
       ...solverInput(profile, targets, ''),
       seedBase: `${profile.id}|${start}`,
       startDate: start,
       days: 7,
       lunchBatchDays: profile.cooking.prepStyle === 'batch' ? BATCH_LUNCH_DAYS : 1,
-      recentRecipeIds: previousWeek.map((meal) => meal.recipeId),
+      recentRecipeIds: await dietRepo.recentRecipeIds(start),
     })
 
     const now = stamp()

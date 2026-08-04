@@ -92,6 +92,51 @@ z naciskiem na to, czy same poprawki nie wprowadziły nowych problemów.
 
 ---
 
+## Poprawka 2026-07-30 (sesja siedemnasta) — obiady wracały co drugi tydzień
+
+Zgłoszenie: „znów plan zakłada ciągle to samo na obiad i podaje ten sam przepis".
+I tak było, choć tydzień z osobna wyglądał dobrze.
+
+- [x] **Historia sięgała JEDNEGO tygodnia wstecz.** Tydzień 3 nie wiedział
+      o tygodniu 1, więc wracał do jego optimum; tydzień 4 powtarzał tydzień 2.
+      Zmierzone na cel 1754 kcal: **8 różnych obiadów na 28 dni, każdy po cztery
+      razy** — dwa tygodnie na przemian, w nieskończoność. Poprzednia poprawka
+      („żaden przepis nie wraca w tym samym tygodniu") działała dokładnie tak,
+      jak ją napisałem: w obrębie tygodnia. Miesiąc już nie był jej problemem.
+      Teraz `dietRepo.recentRecipeIds` bierze okno **±`DIET_HISTORY_WEEKS` (4
+      tygodnie)**, w obie strony — bo tygodnie da się generować w dowolnej
+      kolejności i wcześniejszy równie dobrze może powtórzyć późniejszy.
+      Po miesiącu danie może wrócić i to jest zamierzone: baza ma 50 przepisów
+      na slot, a wykluczanie wszystkiego na zawsze skończyłoby się awaryjnym
+      powrotem do pełnej listy, czyli tym samym, co naprawiamy.
+- [x] **Ponowne generowanie tego samego tygodnia dawało identyczny jadłospis.**
+      Ziarno zmienia tylko punkty startowe spadku współrzędnych, nie wynik —
+      solver dostaje to samo zadanie i wraca do tego samego minimum. Teraz
+      wszystko, co w tym tygodniu już stoi, wchodzi do wykluczeń, więc drugie
+      kliknięcie daje inny tydzień. Kto generuje drugi raz, robi to właśnie
+      dlatego, że nie chce tego samego.
+      Po drodze złapałem własną pomyłkę w tej poprawce: `generateWeek` czyta
+      historię PRZED miękkim skasowaniem starego jadłospisu, więc warunek „tylko
+      wpisy usunięte" nie widział niczego. Test to pokazał („nowych dań: 0/21")
+      i dlatego liczy się teraz każdy wpis z tego tygodnia, żywy czy usunięty.
+
+Efekt na danych aplikacji, cztery tygodnie z rzędu (cel 1754 kcal):
+
+| slot | przed | po |
+|---|---|---|
+| obiad | 8 różnych / 28 dni | **16 różnych / 28 dni** (maksimum przy gotowaniu na dwa dni) |
+| posiłek po pracy | — | **28 różnych / 28 dni** |
+| kolacja | — | **27 różnych / 28 dni** |
+
+Cena: nieco słabsze trafienie w kalorie w dalszych tygodniach (średnia z posiłków
+T1 1426 kcal → T4 1386 kcal, czyli 3%). Przy celu powyżej sufitu bazy i tak żaden
+tydzień nie trafia w tolerancję, więc różnica ginie w tym, co już wiadomo.
+
+598 testów (3 nowe: miesiąc bez powtórek, ponowne generowanie daje inny tydzień,
+okno historii nie jest wieczne).
+
+---
+
 ## Drugi przegląd techniczny 2026-07-30 (sesja szesnasta)
 
 Powtórny przelot po projekcie. Równoległy przegląd sześciu wymiarów przez agentów
@@ -1208,6 +1253,8 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Jedno wydarzenie z `RRULE` zamiast 12 wpisów | jedna pozycja do skasowania w kalendarzu zamiast dwunastu |
 | 2026-07-30 | Ekran awaryjny nie odsyła do ukrytej karty kopii | instrukcja prowadząca w miejsce, którego nie ma, jest gorsza niż brak instrukcji |
 | 2026-07-30 | Eksport CSV mówi po polsku w każdej kolumnie | „Posiłek: other" w arkuszu to przeciek implementacji, a nie informacja |
+| 2026-07-30 | Okno historii diety to ±4 tygodnie, nie jeden | tydzień 3 nie widział tygodnia 1: osiem obiadów na miesiąc, dwa tygodnie w kółko |
+| 2026-07-30 | Ponowne generowanie wyklucza to, co w tygodniu już stoi | bez tego drugie kliknięcie dawało identyczny jadłospis, bo ziarno nie zmienia wyniku solvera |
 | 2026-07-30 | Reguła obniżki deloadu w JEDNYM miejscu (`deloadWeight`) | żyła tylko w budowaniu sesji, więc progresja i aktualizacja z historii kasowały deload |
 | 2026-07-30 | Obniżka deloadu zaokrągla W DÓŁ | do najbliższego kroku wracała na ciężar akumulacji: deload lżejszy o zero kilogramów |
 | 2026-07-30 | W deloadzie nie dokładamy powtórzeń przy masie własnej | to ten sam błąd co dokładanie kilogramów, tylko w innej jednostce |

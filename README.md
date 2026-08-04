@@ -108,9 +108,14 @@ src/
     Log jest nienaruszalny i wlicza się do bilansu dnia, więc skasowanie planu
     zostawiłoby kalorie bez pozycji, przy której je widać. Najpierw „Cofnij",
     potem „Usuń" — pilnuje tego repozytorium, nie tylko interfejs.
-14. **Żaden przepis nie wraca w tym samym tygodniu** — twardo, przez wykluczenie
-    z listy opcji (`excludeRecipeIds`), a `dietRepo` podaje jeszcze jadłospis
-    poprzedniego tygodnia (`recentRecipeIds`). Miękka kara w funkcji kosztu tego
+14. **Żaden przepis nie wraca przez MIESIĄC** — twardo, przez wykluczenie
+    z listy opcji (`excludeRecipeIds`) w obrębie tygodnia, a `dietRepo` dokłada
+    okno ±`DIET_HISTORY_WEEKS` w OBIE strony (`recentRecipeIds`) plus to, co
+    w generowanym tygodniu już stoi. Samo „nie w tym tygodniu" nie wystarczyło:
+    tydzień 3 nie widział tygodnia 1 i wracał do jego optimum, więc miesiąc
+    wychodził jako dwa tygodnie na przemian — osiem obiadów na 28 dni. Bez
+    wykluczenia bieżącej zawartości ponowne kliknięcie „wygeneruj" zwracało
+    z kolei ten sam jadłospis. Miękka kara w funkcji kosztu tego
     NIE załatwia: solver co dzień rozwiązuje to samo zadanie, więc bez zakazu
     wybiera to samo minimum — czternaście dni wychodziło jako dwa dni na
     przemian. Każdy dzień ma drabinkę pięciu prób, od „nic się nie powtarza" do

@@ -17,7 +17,7 @@ import {
   weightRepo,
 } from './repositories'
 import { applyWeekProgression, planRepo, refreshWeekFromHistory, resyncPlan } from './planRepo'
-import { dietRepo } from './dietRepo'
+import { DIET_HISTORY_WEEKS, dietRepo } from './dietRepo'
 import { shoppingRepo } from './shoppingRepo'
 
 /**
@@ -1372,6 +1372,87 @@ describe('dietRepo', () => {
       const key = `${normalize(item.name)}|${item.unit}`
       expect(item.amount, item.name).toBeCloseTo(expected.get(key) as number, 1)
     }
+  })
+
+  it('KRYTYCZNE: cztery tygodnie z rzędu to nie dwa tygodnie w kółko', async () => {
+    /**
+     * ZGŁOSZENIE: „znów plan zakłada ciągle to samo na obiad".
+     *
+     * Historia sięgała JEDNEGO tygodnia wstecz, więc tydzień 3 nie wiedział
+     * o tygodniu 1 i wracał do jego optimum. Zmierzone: osiem różnych obiadów
+     * na 28 dni, każdy po cztery razy — dwa tygodnie na przemian, w nieskończoność.
+     * Teraz okno to ±`DIET_HISTORY_WEEKS`.
+     */
+    const profile = await seedProfile({ cooking: { weekdayMinutes: 90, prepStyle: 'batch' } })
+    const weeks = [0, 1, 2, 3].map((i) => addDays(START, i * 7))
+    for (const week of weeks) {
+      await dietRepo.generateWeek(profile, week, TARGETS)
+    }
+
+    const lunches: string[] = []
+    for (const week of weeks) {
+      const meals = await dietRepo.mealsForWeek(week)
+      lunches.push(...meals.filter((m) => m.slot === 'lunch').map((m) => m.recipeId))
+    }
+
+    expect(lunches).toHaveLength(28)
+    // Gotowanie na zapas daje 16 porcji gotowania na 28 dni; tyle różnych dań
+    // jest maksimum. Poniżej dwunastu jadłospis znów zaczyna stać na kilku daniach.
+    const distinct = new Set(lunches).size
+    expect(distinct, `różnych obiadów: ${distinct}/28 dni`).toBeGreaterThanOrEqual(12)
+
+    // Żaden tydzień nie jest kopią innego.
+    const signatures = await Promise.all(
+      weeks.map(async (week) =>
+        (await dietRepo.mealsForWeek(week))
+          .map((m) => m.recipeId)
+          .sort()
+          .join('|'),
+      ),
+    )
+    expect(new Set(signatures).size, 'któryś tydzień powtarza inny co do przepisu').toBe(4)
+  })
+
+  it('KRYTYCZNE: ponowne generowanie tego samego tygodnia daje INNY jadłospis', async () => {
+    /**
+     * Kto klika „wygeneruj" drugi raz, robi to dlatego, że nie chce tego samego.
+     * Wcześniej dostawał identyczny tydzień: solver dostaje to samo zadanie
+     * i wraca do tego samego minimum, a ziarno zmienia tylko punkty startowe
+     * spadku współrzędnych, nie wynik. Porzucone podejścia wchodzą teraz
+     * do wykluczeń.
+     */
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const first = (await dietRepo.mealsForWeek(START)).map((m) => m.recipeId)
+
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const second = (await dietRepo.mealsForWeek(START)).map((m) => m.recipeId)
+
+    expect(second).toHaveLength(first.length)
+    expect(second.join('|')).not.toBe(first.join('|'))
+    // I nie jest to przetasowanie tych samych dań — większość jest nowa.
+    const fresh = second.filter((id) => !first.includes(id))
+    expect(fresh.length, `nowych dań: ${fresh.length}/${second.length}`).toBeGreaterThan(
+      second.length / 2,
+    )
+  })
+
+  it('po miesiącu danie może wrócić — okno historii nie jest wieczne', async () => {
+    // Wykluczanie wszystkiego na zawsze wyczerpałoby bazę (50 przepisów na slot)
+    // i wpadło w awaryjny powrót do pełnej listy, czyli w to samo, co naprawiamy.
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const old = (await dietRepo.mealsForWeek(START)).map((m) => m.recipeId)
+
+    const farAway = addDays(START, (DIET_HISTORY_WEEKS + 1) * 7)
+    const excluded = await dietRepo.recentRecipeIds(farAway)
+    for (const id of old) {
+      expect(excluded, `${id} nadal wykluczony po ${DIET_HISTORY_WEEKS + 1} tygodniach`).not.toContain(id)
+    }
+
+    // A tydzień w oknie — owszem, wykluczony.
+    const nearby = await dietRepo.recentRecipeIds(addDays(START, 7))
+    expect(old.every((id) => nearby.includes(id))).toBe(true)
   })
 
   it('KRYTYCZNE: usunięcie posiłku zdejmuje jego składniki z listy zakupów', async () => {
