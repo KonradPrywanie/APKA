@@ -27,7 +27,7 @@ import {
   weightRepo,
 } from '@/db/repositories'
 import { BODY_METRIC_LABELS } from '@/lib/labels'
-import { pl, signed } from '@/lib/format'
+import { measurementsLabel, pl, signed } from '@/lib/format'
 import { Card, SectionTitle, Spinner, Stat } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { ChartCard, ChartTooltip } from './ChartCard'
@@ -285,7 +285,7 @@ export function StatsScreen() {
                 label="Zmiana w zakresie"
                 value={bodySeries.changeCm !== null ? signed(bodySeries.changeCm) : '—'}
                 unit={bodySeries.changeCm !== null ? 'cm' : undefined}
-                hint={`${bodySeries.points.length} pomiar(ów)`}
+                hint={measurementsLabel(bodySeries.points.length)}
               />
             </div>
             <div className="mt-3" style={{ height: CHART_HEIGHT }}>

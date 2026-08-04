@@ -66,6 +66,7 @@ export function QuickStartScreen() {
   const [poolLengthM, setPoolLengthM] = useState<25 | 50>(25)
   const [laps, setLaps] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
 
   const weightOk = weightKg !== null && weightKg >= 35 && weightKg <= 300
   const runOk = runKm !== null && runKm > 0 && paceMin !== null && paceMin >= 2
@@ -90,6 +91,7 @@ export function QuickStartScreen() {
   async function start() {
     if (!valid || weightKg === null || runKm === null || laps === null) return
     setSaving(true)
+    setFailed(null)
     try {
       await profileRepo.save({
         ...PRESET_PROFILE,
@@ -99,6 +101,17 @@ export function QuickStartScreen() {
       })
       await weightRepo.upsert(todayIso(), weightKg)
       navigate('/', { replace: true })
+    } catch (cause) {
+      /**
+       * To najgorsze możliwe miejsce na cichy błąd: bez profilu aplikacja nie
+       * wpuszcza dalej niż ten ekran. Nieudany zapis bez komunikatu zostawiał
+       * człowieka przy wypełnionym formularzu i przycisku, który „nic nie robi".
+       */
+      setFailed(
+        cause instanceof Error
+          ? `Nie udało się zapisać profilu: ${cause.message}`
+          : 'Nie udało się zapisać profilu.',
+      )
     } finally {
       setSaving(false)
     }
@@ -250,6 +263,11 @@ export function QuickStartScreen() {
           <Button onClick={start} disabled={!valid || saving} className="w-full">
             {saving ? 'Zapisywanie…' : 'Zaczynamy'}
           </Button>
+          {failed && (
+            <div className="mt-3">
+              <Callout tone="warn">{failed}</Callout>
+            </div>
+          )}
         </Card>
 
         <Card>

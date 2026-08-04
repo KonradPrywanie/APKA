@@ -437,6 +437,38 @@ describe('eksport historii do CSV', () => {
     expect(csv).toContain('pizza')
   })
 
+  it('KRYTYCZNE: kolumny są po polsku, nie kluczami z kodu', async () => {
+    /**
+     * Nagłówki eksportu są polskie („Posiłek", „Status", „Dyscyplina"), a wartości
+     * były surowymi kluczami: `lunch`, `snack`, `other`, `done`, `run`. W arkuszu
+     * u użytkowniczki wyglądało to jak przeciek z kodu — zwłaszcza `other`.
+     */
+    const profile = await seedProfile()
+    await dietRepo.generateWeek(profile, START, TARGETS)
+    const meal = (await dietRepo.mealsOnDate(START)).find((m) => m.slot === 'dinner')!
+    await mealLogRepo.logFromPlan(START, meal.slot, meal.id, meal.computed)
+    await mealLogRepo.logManual(START, 'other', 'obiad na mieście', {
+      kcal: 700,
+      proteinG: 30,
+      fatG: 30,
+      carbsG: 60,
+    })
+
+    const meals = mealLogCsv(await mealLogRepo.byDate(START))
+    expect(meals).toContain('Kolacja')
+    expect(meals).toContain('Poza planem')
+    expect(meals).not.toMatch(/;(lunch|afternoon|snack|dinner|other);/)
+
+    await sessionLogRepo.recordCardio(
+      { plannedSessionId: null, date: START, type: 'run', status: 'partial' },
+      { distanceM: 5000, durationSec: 1800 },
+    )
+    const cardio = cardioCsv(await sessionLogRepo.all(), await sessionLogRepo.allCardio())
+    expect(cardio).toContain('Bieganie')
+    expect(cardio).toContain('Częściowo wykonane')
+    expect(cardio).not.toMatch(/;(run|swim|strength);/)
+  })
+
   it('pusta historia daje sam nagłówek, nie wyjątek', () => {
     expect(weightCsv([]).split('\r\n')).toHaveLength(1)
     expect(setLogCsv([], []).split('\r\n')).toHaveLength(1)

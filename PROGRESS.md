@@ -10,7 +10,7 @@
 **Stan weryfikacji:**
 | Sprawdzenie | Wynik |
 |---|---|
-| `npm test` | ✅ **588/588 testów** w 15 plikach |
+| `npm test` | ✅ **590/590 testów** w 15 plikach |
 | `npx tsc -b --noEmit` | ✅ bez błędów |
 | `npm run build` | ✅ 631 kB JS (188 kB gzip) + osobny fragment 374 kB na wykresy |
 | Podgląd diety (`scripts/dietReport.ts`) | ✅ porcje realne, odchylenia < 1% |
@@ -20,6 +20,75 @@
 
 Rozkład testów: `domain/` 291 · `db/` 153 · `lib/` 50 · renderowanie UI 64 (z granicą błędu).
 Środowisko: Node 24.18.0, npm 11.16.0.
+
+---
+
+## Kontrola po zmianach 2026-07-30 (sesja szesnasta)
+
+Drugi przelot po całym projekcie, już po poprawkach z sesji piętnastej —
+z naciskiem na to, czy same poprawki nie wprowadziły nowych problemów.
+
+### Znalezione i naprawione
+
+- [x] **Mój własny błąd z poprzedniej sesji: ekran awaryjny odsyłał do karty,
+      której nie ma.** `ErrorBoundary` radził „zrób kopię danych w Profilu
+      (Kopia zapasowa → Pobierz kopię)", a ta karta jest w tej wersji UKRYTA
+      (`ProfileScreen`, na życzenie użytkowniczki). Ekran awaryjny to ostatnie
+      miejsce, w którym wolno wysłać człowieka po nic. Tekst mówi teraz to, co
+      jest prawdą: przepisz treść błędu, a odświeżenie i ponowna instalacja nie
+      usuwają danych z przeglądarki. Osobny test pilnuje, że nie ma tam odesłania
+      do ukrytej karty.
+- [x] **Wpis poza planem w dniu BEZ jadłospisu nadal był nie do wytłumaczenia.**
+      Poprawka z sesji piętnastej objęła tylko dzień z jadłospisem; gałąź „brak
+      jadłospisu" pokazywała samą sumę („zjedzone 750 z 1742 kcal") i nic więcej —
+      ani co to było, ani skąd to usunąć. Ta gałąź ma teraz tę samą listę wpisów.
+- [x] **Eksport CSV mieszał polskie nagłówki z surowymi kluczami z kodu.**
+      Kolumna „Posiłek" zawierała `lunch`/`snack`/`other`, „Dyscyplina" — `run`,
+      „Status" — `done`, choć obok w tym samym wierszu stało przetłumaczone
+      „z planu / poza planem". Nowy slot `other` robił z tego widoczny przeciek
+      implementacji do arkusza użytkowniczki. Wszystkie trzy kolumny idą teraz
+      przez słowniki etykiet; `SESSION_STATUS_LABELS` powstał przy okazji jako
+      jedno miejsce zamiast kopii w ekranie sesji.
+- [x] **„1 pomiar(ów)", „5 rekord(ów)".** Projekt ma regułę o polskiej odmianie
+      po liczebniku (`countLabel`) i własne skróty w trzech miejscach ją łamały.
+      Doszły `measurementsLabel` i `recordsLabel`.
+- [x] **Ciche błędy w dwóch pozostałych miejscach:** generowanie jadłospisu
+      (`GenerateCards`) i zapis profilu na ekranie startowym (`QuickStartScreen`).
+      To drugie jest najgorszym możliwym miejscem na cichy błąd: bez profilu
+      aplikacja nie wpuszcza dalej niż ten ekran, więc nieudany zapis zostawiał
+      człowieka przy wypełnionym formularzu i przycisku, który „nic nie robi".
+
+### Sprawdzone i w porządku
+
+- `tsc --force`, 590 testów, build (194 kB gzip + osobny fragment na wykresy),
+  `npm audit`: 0 luk. Brak pozostałości po `react-router-dom` w kodzie.
+- Nowy slot `other` nie przecieka tam, gdzie nie powinien: `MEAL_SLOTS` (solver),
+  `MEAL_SLOT_ORDER` (ekran), `plannedMealsToDietDay`, statystyki i agregacje
+  nie zmieniły zachowania. Stare wpisy zapisane wcześniej jako `snack` nadal
+  wyświetlają się w karcie przekąski — bez migracji, świadomie.
+- Pełny przebieg na świeżym profilu w przeglądarce: kreator startowy → plan na
+  dwa tygodnie (układ tygodnia 2 dokładnie taki, jak ma być: sob basen, pon bieg,
+  wt i czw siłownia) → sesja siłowa z pięcioma ćwiczeniami, gramaturami z arkusza
+  i pięcioma linkami wideo → zapis treningu (15 serii w logu) → Postępy z wykresem
+  i realizacją planu → Profil z wyliczeniami → jadłospis → lista zakupów.
+- Spójność bazy po wszystkich operacjach: zero osieroconych serii, wpisów cardio,
+  sesji bez planu i logów wskazujących na nieistniejący posiłek; zero duplikatów
+  slotu w dniu; miękkie usunięcia widoczne tam, gdzie powinny być.
+- Konsola przeglądarki bez ostrzeżeń i błędów na wszystkich ekranach.
+
+### Do rozważenia (bez zmian w kodzie)
+
+1. **Kopia zapasowa jest gotowa, przetestowana i NIEDOSTĘPNA.** `db/backup.ts`
+   i `features/backup/BackupCard.tsx` działają, ale karta jest ukryta na życzenie.
+   Przy magazynie wyłącznie lokalnym to największe pojedyncze ryzyko w projekcie:
+   zgubiony telefon = koniec historii. Przywrócenie to jedna linia w `ProfileScreen`.
+2. **`resyncFromDate` zamraża dzień, w którym cokolwiek zalogowano** — także wtedy,
+   gdy jedynym wpisem jest przekąska albo coś poza planem. Zamiana profilu nie
+   przeliczy wtedy posiłków, których nikt nie tknął. Do rozważenia: blokować dzień
+   tylko wtedy, gdy zalogowano posiłek Z PLANU.
+3. **Główna paczka to 652 kB (194 kB gzip)** i rośnie z bazą przepisów, bo
+   `data/recipes.ts` jest w niej w całości. Gdy przepisów będzie 300, warto je
+   wczytywać leniwie — dziś jeszcze nie ma czego optymalizować.
 
 ---
 
@@ -43,7 +112,7 @@ obsługa błędów, dostępność, konsola przeglądarki na każdym ekranie.
       W aplikacji local-first to nie kosmetyka: biała strona wygląda jak utrata
       wszystkich danych i nie mówi, gdzie po nie sięgnąć. `ErrorBoundary` pokazuje
       wprost, że dane są całe, treść błędu do przekazania dalej i dwa wyjścia
-      (ekran główny, restart) oraz przypomnienie o kopii zapasowej.
+      (ekran główny, restart).
 - [x] **Wpisy „Zjadłem coś innego" udawały słodką przekąskę.** Formularz nie miał
       innego slotu niż `snack`, więc pizza pokazywała się w karcie przekąski,
       a DRUGI wpis tego dnia BYŁ NIEWIDOCZNY, choć odejmował kalorie od dnia —
@@ -1066,6 +1135,8 @@ przepisów wyszły z **oglądania wyjścia**, nie z asercji.
 | 2026-07-30 | Brak materiału → „Szukaj wideo", nie podstawienie podobnego | wznosy bokiem to nie Y-Raise, a przy tym ćwiczeniu liczy się kąt ramion |
 | 2026-07-30 | Przypomnienia przez plik `.ics`, nie przez powiadomienia PWA | bez serwera aplikacja nie obudzi się w sobotę o 9:00; kalendarz telefonu robi to niezawodnie |
 | 2026-07-30 | Jedno wydarzenie z `RRULE` zamiast 12 wpisów | jedna pozycja do skasowania w kalendarzu zamiast dwunastu |
+| 2026-07-30 | Ekran awaryjny nie odsyła do ukrytej karty kopii | instrukcja prowadząca w miejsce, którego nie ma, jest gorsza niż brak instrukcji |
+| 2026-07-30 | Eksport CSV mówi po polsku w każdej kolumnie | „Posiłek: other" w arkuszu to przeciek implementacji, a nie informacja |
 | 2026-07-30 | `react-router-dom` → `react-router@8` | łatka podatności jest tylko w 8.x, a `react-router-dom` skończył się na 7.x |
 | 2026-07-30 | Granica błędu na zewnątrz routera | biały ekran w aplikacji local-first wygląda jak utrata danych, nie jak błąd jednego ekranu |
 | 2026-07-30 | Osobny slot `other` na wpisy poza planem | drugi wpis dnia był niewidoczny, choć odejmował kalorie — bilans bez pozycji do wytłumaczenia |

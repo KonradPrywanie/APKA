@@ -16,7 +16,7 @@ import {
 } from '@/lib/labels'
 import { SWEET_SNACK } from '@/domain/diet/sweetSnack'
 import { todayIso } from '@/domain/dates'
-import { formatDistance, formatPace, pl } from '@/lib/format'
+import { formatDistance, formatPace, measurementsLabel, pl } from '@/lib/format'
 import { Badge, Button, Callout, Card, SectionTitle, Spinner, Stat } from '@/components/ui'
 import { Screen, ScreenHeader } from '@/app/AppShell'
 import { useTargets } from '../shared/useTargets'
@@ -56,7 +56,7 @@ export function ProfileScreen({ profile }: { profile: Profile }) {
             label="Masa (trend)"
             value={state.trendWeightKg ?? '—'}
             unit={state.trendWeightKg !== null ? 'kg' : undefined}
-            hint={`${state.measurementCount} pomiar(ów)`}
+            hint={measurementsLabel(state.measurementCount)}
           />
           <Stat
             label="BMI"

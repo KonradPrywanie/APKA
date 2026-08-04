@@ -298,7 +298,7 @@ describe('ekran Dziś', () => {
     expect(await screen.findByText('Wyliczenia')).toBeDefined()
     expect(screen.getByText('TDEE szacowany')).toBeDefined()
     expect(screen.getByText('79.4')).toBeDefined()
-    expect(screen.getByText('1 pomiar(ów)')).toBeDefined()
+    expect(screen.getByText('1 pomiar')).toBeDefined()
   })
 
   it('KRYTYCZNE: kolejne ważenia nie zmieniają celu kalorycznego', async () => {
@@ -809,7 +809,7 @@ describe('ekran Postępy', () => {
     expect(screen.getByText('Pomiary ciała')).toBeDefined()
     // Zmiana liczona od pierwszego do ostatniego pomiaru w zakresie.
     expect(screen.getByText('-1,5')).toBeDefined()
-    expect(screen.getByText('2 pomiar(ów)')).toBeDefined()
+    expect(screen.getByText('2 pomiary')).toBeDefined()
 
     // Wszystkie miary są w widoku tabelarycznym, nie tylko ta na wykresie.
     // Przełącznik „Tabela" mają wyłącznie wykresy z danymi, a tu jedyne dane

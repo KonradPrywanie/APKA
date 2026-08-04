@@ -83,10 +83,19 @@ export function DietDayPanel({
    * z wpisem ręcznym i wyborem z bazy.
    */
   if (data.meals.length === 0 && !data.weekHasMeals) {
+    /**
+     * Także tutaj musi być LISTA wpisów, nie tylko ich suma.
+     *
+     * Bez niej dzień bez jadłospisu pokazywał „zjedzone 900 z 1742 kcal"
+     * i nic więcej: ani co to było, ani skąd to usunąć. Ten sam błąd, który
+     * naprawiliśmy w dniu Z jadłospisem — kalorie bez pozycji do wytłumaczenia.
+     */
+    const logged = data.logs.filter((log) => log.source === 'manual')
     return (
       <div className="grid gap-4">
         <DietSetupCard profile={profile} targets={targets.macros} weekStart={date} />
         <ManualLogButton onOpen={() => setManualOpen(true)} />
+        {logged.length > 0 && <ManualLogList logs={logged} />}
         <ConsumedCard logs={data.logs} targets={targets} />
         <ManualLogSheet
           open={manualOpen}

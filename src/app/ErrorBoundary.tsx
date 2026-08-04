@@ -70,9 +70,15 @@ export class ErrorBoundary extends Component<
           </button>
         </div>
 
+        {/**
+         * Bez odsyłania do kopii zapasowej: karta „Kopia zapasowa" jest w tej
+         * wersji UKRYTA (patrz `ProfileScreen`), więc instrukcja „zrób kopię
+         * w Profilu" prowadziłaby w miejsce, którego nie ma. Ekran awaryjny to
+         * ostatnie miejsce, w którym wolno wysłać człowieka po nic.
+         */}
         <p className="text-xs text-[var(--color-text-dim)]">
-          Jeśli to się powtarza, zrób kopię danych w Profilu (Kopia zapasowa → „Pobierz kopię") —
-          przy lokalnym magazynie to jedyne realne zabezpieczenie.
+          Jeśli to się powtarza, przepisz treść błędu powyżej — po niej da się znaleźć przyczynę.
+          Odświeżenie i ponowna instalacja aplikacji nie usuwają danych z tej przeglądarki.
         </p>
       </div>
     )

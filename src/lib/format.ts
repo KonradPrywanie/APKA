@@ -193,6 +193,16 @@ export function weeksLabel(weeks: number): string {
   return countLabel(weeks, ['tydzień', 'tygodnie', 'tygodni'])
 }
 
+/** 1 pomiar, 2–4 pomiary, 5+ pomiarów. */
+export function measurementsLabel(count: number): string {
+  return countLabel(count, ['pomiar', 'pomiary', 'pomiarów'])
+}
+
+/** 1 rekord, 2–4 rekordy, 5+ rekordów. */
+export function recordsLabel(count: number): string {
+  return countLabel(count, ['rekord', 'rekordy', 'rekordów'])
+}
+
 /** 1 sesja, 2–4 sesje, 5+ sesji. */
 export function sessionsLabel(count: number): string {
   return countLabel(count, ['sesja', 'sesje', 'sesji'])

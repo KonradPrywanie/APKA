@@ -8,7 +8,12 @@ import type {
 } from '@/domain/types'
 import { weightTrend } from '@/domain/calc'
 import { exerciseName } from '@/lib/catalog'
-import { BODY_METRIC_LABELS } from '@/lib/labels'
+import {
+  BODY_METRIC_LABELS,
+  MEAL_SLOT_LABELS,
+  SESSION_STATUS_LABELS,
+  SESSION_TYPE_LABELS,
+} from '@/lib/labels'
 import {
   BODY_METRICS,
   bodyMeasurementRepo,
@@ -74,7 +79,7 @@ export function setLogCsv(logs: readonly SessionLog[], sets: readonly SetLog[]):
       if (!log) return null
       return [
         log.date,
-        log.status,
+        SESSION_STATUS_LABELS[log.status],
         exerciseName(set.exerciseId),
         set.setIndex + 1,
         set.reps,
@@ -103,8 +108,8 @@ export function cardioCsv(logs: readonly SessionLog[], cardio: readonly CardioLo
         entry.distanceM > 0 ? Math.round(entry.durationSec / (entry.distanceM / 1000)) : 0
       return [
         log.date,
-        log.type,
-        log.status,
+        SESSION_TYPE_LABELS[log.type],
+        SESSION_STATUS_LABELS[log.status],
         entry.distanceM,
         Math.round(entry.durationSec / 60),
         entry.avgHr ?? '',
@@ -125,7 +130,9 @@ export function mealLogCsv(logs: readonly MealLog[]): string {
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((log) => [
       log.date,
-      log.slot,
+      // Etykiety, nie klucze: nagłówki są po polsku, więc kolumna z „lunch"
+      // albo „other" w środku polskiego arkusza była zwykłą niekonsekwencją.
+      MEAL_SLOT_LABELS[log.slot],
       log.source === 'plan' ? 'z planu' : 'poza planem',
       log.label ?? '',
       log.macros.kcal,

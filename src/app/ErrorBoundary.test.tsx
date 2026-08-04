@@ -55,6 +55,21 @@ describe('ErrorBoundary', () => {
       </ErrorBoundary>,
     )
     expect(screen.getByText(/Twoje dane są całe/)).toBeDefined()
-    expect(screen.getByText(/Kopia zapasowa/)).toBeDefined()
+    expect(screen.getByText(/nie usuwają danych z tej przeglądarki/)).toBeDefined()
+  })
+
+  it('KRYTYCZNE: nie odsyła do ekranu, którego nie ma', () => {
+    /**
+     * Pierwsza wersja tego ekranu radziła „zrób kopię danych w Profilu (Kopia
+     * zapasowa → Pobierz kopię)" — a ta karta jest w tej wersji UKRYTA. Ekran
+     * awaryjny to ostatnie miejsce, w którym wolno wysłać człowieka po nic.
+     */
+    render(
+      <ErrorBoundary>
+        <Boom />
+      </ErrorBoundary>,
+    )
+    expect(screen.queryByText(/Kopia zapasowa/)).toBeNull()
+    expect(screen.queryByText(/Pobierz kopię/)).toBeNull()
   })
 })

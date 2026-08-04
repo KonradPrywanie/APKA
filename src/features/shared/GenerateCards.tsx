@@ -271,9 +271,14 @@ export function DietSetupCard({
 }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<GenerateWeekResult | null>(null)
+  // Tak samo jak przy planie (`usePlanGeneration`): nieudane generowanie musi
+  // powiedzieć, że się nie udało. Bez tego przycisk wraca do napisu i zostaje
+  // pusty ekran „brak jadłospisu" — wygląda jak brak reakcji na kliknięcie.
+  const [failed, setFailed] = useState<string | null>(null)
 
   async function generate() {
     setBusy(true)
+    setFailed(null)
     try {
       const start = startOfWeek(weekStart ?? todayIso())
       const generated = await dietRepo.generateWeek(profile, start, targets)
@@ -281,6 +286,12 @@ export function DietSetupCard({
       // Lista zakupów wynika z jadłospisu — budujemy ją od razu,
       // żeby użytkownik nie musiał pamiętać o drugim kroku.
       if (generated.saved > 0) await shoppingRepo.build(start)
+    } catch (cause) {
+      setFailed(
+        cause instanceof Error
+          ? `Nie udało się ułożyć jadłospisu: ${cause.message}`
+          : 'Nie udało się ułożyć jadłospisu.',
+      )
     } finally {
       setBusy(false)
     }
@@ -296,6 +307,12 @@ export function DietSetupCard({
       <Button onClick={generate} disabled={busy} className="w-full">
         {busy ? 'Generowanie…' : 'Wygeneruj jadłospis na tydzień'}
       </Button>
+
+      {failed && (
+        <div className="mt-3">
+          <Callout tone="warn">{failed}</Callout>
+        </div>
+      )}
 
       {result && result.failedDates.length > 0 && (
         <div className="mt-3">

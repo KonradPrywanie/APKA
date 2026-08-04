@@ -12,6 +12,7 @@ import {
   WORKOUT_EXERCISES_BY_ID,
   workoutById,
 } from '@/lib/catalog'
+import { SESSION_STATUS_LABELS } from '@/lib/labels'
 import {
   formatDateLong,
   formatDistance,
@@ -110,16 +111,10 @@ function LoggedView({
     else byExercise.set(set.exerciseId, [set])
   }
 
-  const statusLabel: Record<SessionStatus, string> = {
-    done: 'Wykonane',
-    partial: 'Częściowo wykonane',
-    skipped: 'Pominięte',
-  }
-
   return (
     <>
       <Card>
-        <SectionTitle hint={log.notes}>{statusLabel[log.status]}</SectionTitle>
+        <SectionTitle hint={log.notes}>{SESSION_STATUS_LABELS[log.status]}</SectionTitle>
         {[...byExercise.entries()].map(([exerciseId, exerciseSets]) => (
           <div key={exerciseId} className="mb-3 last:mb-0">
             <p className="font-medium">{exerciseName(exerciseId)}</p>

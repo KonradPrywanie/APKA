@@ -12,6 +12,7 @@ import {
 } from '@/db/backup'
 import { buildCsvBundles } from '@/db/csvExport'
 import { downloadCsv, downloadJson, readFileAsText } from '@/lib/download'
+import { recordsLabel } from '@/lib/format'
 import {
   BACKUP_REMINDER_DAYS,
   daysSinceLastBackup,
@@ -252,7 +253,7 @@ function ImportSummary({ result }: { result: ImportResult }) {
     <div className="mt-3">
       <Callout
         tone={result.warnings.length > 0 ? 'warn' : 'info'}
-        title={`Przywrócono ${total} rekord(ów) w trybie ${
+        title={`Przywrócono ${recordsLabel(total)} w trybie ${
           result.mode === 'replace' ? 'zastąpienia' : 'scalania'
         }`}
       >

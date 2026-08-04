@@ -9,6 +9,7 @@ import type {
   Injury,
   MealSlot,
   PrepStyle,
+  SessionStatus,
   SessionType,
   SwimStroke,
   TrainingEmphasis,
@@ -143,6 +144,16 @@ export const SESSION_TYPE_LABELS: Record<SessionType, string> = {
   swim: 'Pływanie',
   walk: 'Spacer',
   rest: 'Odpoczynek',
+}
+
+/**
+ * Status sesji po polsku. Jedno miejsce, bo używa go i ekran sesji, i eksport
+ * CSV — a dwie kopie rozjechałyby się przy pierwszej zmianie słownictwa.
+ */
+export const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
+  done: 'Wykonane',
+  partial: 'Częściowo wykonane',
+  skipped: 'Pominięte',
 }
 
 export function entriesOf<K extends string, V>(record: Record<K, V>): [K, V][] {
